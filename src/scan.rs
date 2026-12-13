@@ -3,9 +3,11 @@ use crate::script::{self, Level, Note, Script};
 use crate::syn;
 use crate::tls;
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::pin::pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -55,7 +57,14 @@ pub struct Scan {
     pub filtered: usize,
     /// Addresses that answered nothing at all and were not scanned.
     pub skipped_hosts: usize,
+    /// The ports that were asked for, for reports and comparisons.
+    pub ports: Vec<u16>,
+    /// The time to live of each host's replies; only a SYN scan sees it.
+    pub ttl: HashMap<IpAddr, u8>,
 }
+
+/// Ports dealt with so far, for the progress line.
+pub static FINISHED: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy)]
 pub struct Options {
@@ -326,18 +335,15 @@ fn heard(finding: &mut Finding, web: Web) {
 async fn identify(mut stream: TcpStream, finding: &mut Finding, opts: Options) {
     let port = finding.port;
     if !tls::PORTS.contains(&port) {
-        let start = Instant::now();
-        let mut web = read_banner(&mut stream, port, opts.titles, opts.timeout).await;
-        // Silent: a web server waits to be asked. Not with --no-checks, and the two
-        // waits together stay within one --timeout.
-        if web.banner.is_none() && opts.titles && lang::may_ask_web(port) {
-            let left = opts.timeout.saturating_sub(start.elapsed());
-            let deadline = Instant::now() + left.min(greeting_wait(opts.timeout));
+        let listen = read_banner(&mut stream, port, opts.titles, opts.timeout);
+        // A silent port may be a web server, which waits to be asked. Not with
+        // --no-checks, and within the same --timeout.
+        let web = if opts.titles && lang::may_ask_web(port) {
             let addr = SocketAddr::new(finding.ip, port);
-            if let Ok(Ok(mut again)) = timeout_at(deadline, TcpStream::connect(addr)).await {
-                web = ask_http(&mut again, true, deadline).await;
-            }
-        }
+            either(listen, ask_web_later(addr, opts.timeout)).await
+        } else {
+            listen.await
+        };
         heard(finding, web);
         return;
     }
@@ -354,6 +360,32 @@ async fn identify(mut stream: TcpStream, finding: &mut Finding, opts: Options) {
             let web = read_banner(&mut again, port, opts.titles, left).await;
             heard(finding, web);
         }
+    }
+}
+
+/// Asks for a web page on a second connection, once half the greeting wait is over.
+async fn ask_web_later(addr: SocketAddr, longest: Duration) -> Web {
+    let pause = greeting_wait(longest) / 2;
+    sleep(pause).await;
+    let deadline = Instant::now() + greeting_wait(longest).min(longest - pause);
+    match timeout_at(deadline, TcpStream::connect(addr)).await {
+        Ok(Ok(mut stream)) => ask_http(&mut stream, true, deadline).await,
+        _ => Web::default(),
+    }
+}
+
+/// The first of the two that heard something; if neither did, the second to finish.
+async fn either(one: impl Future<Output = Web>, other: impl Future<Output = Web>) -> Web {
+    let (mut one, mut other) = (pin!(one), pin!(other));
+    tokio::select! {
+        web = &mut one => match web.banner {
+            Some(_) => web,
+            None => other.await,
+        },
+        web = &mut other => match web.banner {
+            Some(_) => web,
+            None => one.await,
+        },
     }
 }
 
@@ -443,9 +475,12 @@ pub async fn scan_syn(
     let targets = ports
         .iter()
         .flat_map(|&port| ips.iter().map(move |&ip| SocketAddrV4::new(ip, port)));
-    let answers = syn::run(targets.clone(), opts.timeout, rate)?;
+    let (answers, ttl) = syn::run(targets.clone(), opts.timeout, rate)?;
 
-    let mut result = Scan::default();
+    let mut result = Scan {
+        ttl: ttl.into_iter().map(|(ip, n)| (IpAddr::V4(ip), n)).collect(),
+        ..Scan::default()
+    };
     let mut banners = JoinSet::new();
     for target in targets {
         let state = answers.get(&target).copied().unwrap_or(State::Filtered);
@@ -516,6 +551,7 @@ pub async fn scan(ips: &[IpAddr], ports: &[u16], opts: &Options) -> Scan {
                 break;
             };
             let ((finding, hurried), second) = done.expect("probe task panicked");
+            FINISHED.fetch_add(usize::from(!second), Ordering::Relaxed);
             let answered = finding.state != State::Filtered;
             pace.count(answered, second);
             if answered {

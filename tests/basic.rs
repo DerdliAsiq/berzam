@@ -145,6 +145,8 @@ fn output_explains_in_the_chosen_language() {
         closed: 3,
         filtered: 0,
         skipped_hosts: 0,
+        ports: Vec::new(),
+        ttl: Default::default(),
     };
     let tr = lang::Lang("tr");
     let table = output::table(&result, tr, false, None);
@@ -173,6 +175,8 @@ fn silent_hosts_are_explained() {
         closed: 0,
         filtered: 5,
         skipped_hosts: 0,
+        ports: Vec::new(),
+        ttl: Default::default(),
     };
     assert!(output::table(&silent, en, false, None).contains(en.text("no_answer")));
 }
@@ -229,6 +233,8 @@ fn output_uses_the_banner_and_suggests_a_full_scan() {
         closed: 0,
         filtered: 0,
         skipped_hosts: 0,
+        ports: Vec::new(),
+        ttl: Default::default(),
     };
     let en = lang::Lang("en");
     let table = output::table(&result, en, false, Some("myhost"));
@@ -323,12 +329,16 @@ fn full_scan_hint_only_for_one_host_that_answered() {
         closed: 5,
         filtered: 0,
         skipped_hosts: 0,
+        ports: Vec::new(),
+        ttl: Default::default(),
     };
     let silent = scan::Scan {
         found: vec![],
         closed: 0,
         filtered: 5,
         skipped_hosts: 0,
+        ports: Vec::new(),
+        ttl: Default::default(),
     };
     assert!(hint(&answered, false));
     assert!(!hint(&silent, false), "silent host");
@@ -347,6 +357,8 @@ fn encrypted_ports_explain_the_missing_banner() {
                 closed: 0,
                 filtered: 0,
                 skipped_hosts: 0,
+                ports: Vec::new(),
+                ttl: Default::default(),
             },
             en,
             false,
@@ -428,6 +440,8 @@ fn skipped_hosts_are_reported() {
     let en = lang::Lang("en");
     let nothing = scan::Scan {
         skipped_hosts: 246,
+        ports: Vec::new(),
+        ttl: Default::default(),
         ..Default::default()
     };
     let table = output::table(&nothing, en, true, None);

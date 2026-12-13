@@ -137,3 +137,25 @@ async fn without_checks_a_silent_port_is_not_asked() {
         (None, false)
     );
 }
+
+/// The web question starts while the greeting is still waited for, so a port that
+/// stays silent to both costs little more than it did before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_port_is_not_waited_for_twice() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Never accepted: the connection is made, and nothing is ever said.
+    let start = std::time::Instant::now();
+    let opts = scan::Options {
+        timeout: Duration::from_millis(3000),
+        ..options(true)
+    };
+    let result = scan::scan(&[LOCAL], &[port], &opts).await;
+    // A greeting is waited for 1 s; the question starts at 0.5 s and takes as long.
+    assert!(
+        start.elapsed() < Duration::from_millis(1800),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(result.found[0].banner, None);
+}

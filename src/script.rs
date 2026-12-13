@@ -230,6 +230,12 @@ fn call<T: Clone + Send + Sync + 'static>(
     (result, run)
 }
 
+impl Script {
+    pub fn ports(&self) -> &[u16] {
+        &self.ports
+    }
+}
+
 /// The checks that ship with Berzam.
 pub fn builtins() -> Vec<Script> {
     [

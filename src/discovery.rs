@@ -71,7 +71,7 @@ fn syn_answers(ips: &[IpAddr], opts: &Options, rate: u32) -> Option<Vec<Finding>
     let targets = PORTS
         .iter()
         .flat_map(|&port| v4.iter().map(move |&ip| SocketAddrV4::new(ip, port)));
-    let answers = syn::run(targets, opts.timeout, rate).ok()?;
+    let (answers, _) = syn::run(targets, opts.timeout, rate).ok()?;
     Some(
         answers
             .into_iter()

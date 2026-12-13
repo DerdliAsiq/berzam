@@ -139,7 +139,7 @@ fn a_syn_scan_asks_again_while_asking_again_helps() {
         (first, second, x, y)
     });
     let targets = [early, late].map(|port| SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
-    let answers = syn::run(targets.into_iter(), Duration::from_secs(1), 1000).unwrap();
+    let (answers, _) = syn::run(targets.into_iter(), Duration::from_secs(1), 1000).unwrap();
     assert_eq!(answers.len(), 2, "{answers:?}");
     drop(room.join().unwrap());
 }

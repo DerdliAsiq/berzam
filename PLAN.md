@@ -608,7 +608,12 @@ sürüm numaraları birer kaydı.
 - **Bitti sayılır:** `bench/lab.py` üç senaryoda on portun hepsini bulur; hedef temiz ağda 1 sn,
   güvenlik duvarlı cihazda 25 sn altı, kayıplı ağda 4 sn altı.
 
-### v0.8: "peki ne yapayım?"
+### v0.8: "peki ne yapayım?" (yapıldı)
+
+**Sonuç (0.8.0):** maddelerin hepsi ve işletim sistemi tahmini yapıldı. `--explain` tavsiyesi port
+başına değil, `lang/advice.txt` gruplarına göre. Temiz ağda `bench/lab.py` 10 sessiz açık portla
+2,2 sn yerine 2,8 sn ölçtü (sessiz porta web sorusu yüzünden; `--no-checks` ile eski süre);
+güvenlik duvarlı cihaz 21,5 sn, her taramada on port bulundu.
 
 - Her uyarının altında bir eylem satırı, üç dilde ("Redis ayarında parola belirle"). `--explain`
   çıktısına "bu port açıksa ne yapmalı" bölümü.

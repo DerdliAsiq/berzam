@@ -1,10 +1,12 @@
 use berzam::lang::{self, Lang};
-use berzam::{discovery, output, parse, scan, script, tls, update};
+use berzam::{discovery, mynet, output, parse, report, scan, script, tls, update};
 use clap::Parser;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, IsTerminal, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 use std::time::Duration;
 
 /// Port scanner that explains what it finds. Scan only systems you are allowed to.
@@ -13,6 +15,9 @@ use std::time::Duration;
 struct Args {
     /// IP address, host name or network such as 192.168.1.0/24
     target: Option<String>,
+    /// Scan the local network this machine is on
+    #[arg(long, conflicts_with = "target")]
+    my_network: bool,
     /// Ports, e.g. 22,80,1000-2000 [default: 1-1024 and well-known services]
     #[arg(short, long)]
     ports: Option<String>,
@@ -20,10 +25,10 @@ struct Args {
     #[arg(long, value_parser = lang::CODES)]
     lang: Option<String>,
     /// Explain one port in detail, without scanning
-    #[arg(long, value_name = "PORT", conflicts_with_all = ["target", "json"])]
+    #[arg(long, value_name = "PORT", conflicts_with_all = ["target", "my_network", "format"])]
     explain: Option<u16>,
     /// Install the newest release (only after cargo install, never as root)
-    #[arg(long, conflicts_with_all = ["target", "explain"])]
+    #[arg(long, conflicts_with_all = ["target", "my_network", "explain"])]
     update: bool,
     /// In a network, scan every address, also those that show no sign of life
     #[arg(long)]
@@ -34,15 +39,39 @@ struct Args {
     /// No built-in checks and no web page titles
     #[arg(long)]
     no_checks: bool,
+    /// Turn one built-in check off (may be given more than once)
+    #[arg(long, value_name = "NAME")]
+    skip_check: Vec<String>,
+    /// List the built-in checks
+    #[arg(long, conflicts_with_all = ["target", "my_network", "explain", "update"])]
+    list_checks: bool,
     /// Half open (SYN) scan. Needs root or CAP_NET_RAW, else scans normally
     #[arg(long)]
     syn: bool,
     /// SYN packets per second
     #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u32).range(1..=1_000_000))]
     rate: u32,
-    /// Machine readable output
-    #[arg(long)]
+    /// Print JSON
+    #[arg(long, group = "format")]
     json: bool,
+    /// Print CSV, for a spreadsheet
+    #[arg(long, group = "format")]
+    csv: bool,
+    /// Print XML
+    #[arg(long, group = "format")]
+    xml: bool,
+    /// Print one tab separated line per port
+    #[arg(long, group = "format")]
+    grep: bool,
+    /// Also write the report as one HTML page
+    #[arg(long, value_name = "FILE")]
+    html: Option<PathBuf>,
+    /// Also save the scan, to compare a later one with
+    #[arg(long, value_name = "FILE")]
+    save: Option<PathBuf>,
+    /// Say what opened and closed since a saved scan
+    #[arg(long, value_name = "FILE", conflicts_with = "format")]
+    compare: Option<PathBuf>,
     /// Longest wait per port, in milliseconds; shorter once the host has answered
     #[arg(long, default_value_t = 1500, value_parser = clap::value_parser!(u64).range(1..=60_000))]
     timeout: u64,
@@ -110,6 +139,58 @@ fn no_route(ip: IpAddr) -> bool {
         .is_err_and(|e| e.raw_os_error() == Some(libc::ENETUNREACH))
 }
 
+/// Shows on a terminal how far a long scan is, until the returned value is called.
+fn progress(total: usize, wanted: bool) -> impl FnOnce() {
+    scan::FINISHED.store(0, Ordering::Relaxed);
+    let (stop, stopped) = mpsc::channel::<()>();
+    let shown = wanted && std::io::stderr().is_terminal();
+    let thread = shown.then(|| {
+        std::thread::spawn(move || {
+            let mut printed = false;
+            let pause = Duration::from_millis(500);
+            while stopped.recv_timeout(pause) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let done = scan::FINISHED.load(Ordering::Relaxed).min(total) as u64;
+                let percent = done * 100 / (total as u64).max(1);
+                eprint!("\r{done}/{total} ({percent}%)");
+                printed = true;
+            }
+            if printed {
+                eprint!("\r\u{1b}[K");
+            }
+        })
+    });
+    move || {
+        drop(stop);
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Writes a report the user asked for. False, with the reason said, if it failed.
+fn write_file(path: &Path, text: &str, lang: Lang) -> bool {
+    let written = std::fs::write(path, text);
+    if let Err(e) = &written {
+        eprintln!("{}: {}: {e}", lang.text("write_failed"), path.display());
+    }
+    written.is_ok()
+}
+
+fn list_checks(lang: Lang) -> ExitCode {
+    let mut text = String::new();
+    for check in script::builtins() {
+        let ports: Vec<String> = check.ports().iter().map(u16::to_string).collect();
+        text += &format!(
+            "{} ({}): {}\n",
+            check.name(),
+            ports.join(", "),
+            lang.text(&format!("check_{}", check.name()))
+        );
+    }
+    text += lang.text("checks_note");
+    print(&text, lang)
+}
+
 fn warn_if_long(probes: usize, opts: &scan::Options, lang: Lang, ipv4: bool) {
     let worst = scan::worst_case(probes, opts);
     if let Some(warning) = output::long_scan(worst, lang, ipv4) {
@@ -152,18 +233,35 @@ async fn main() -> ExitCode {
     if args.update {
         return update::run(lang);
     }
+    if args.list_checks {
+        return list_checks(lang);
+    }
     if let Some(port) = args.explain {
         let Some((short, detail)) = lang.port(port) else {
             return fail("unknown_port");
         };
         let name = lang::service(port).map_or(String::new(), |name| format!("  {name}"));
-        let mut text = format!("{port}/tcp{name}\n{short}\n\n{detail}");
+        let mut text = format!(
+            "{port}/tcp{name}\n{short}\n\n{detail}\n\n{}\n{}",
+            lang.text("todo_label"),
+            lang.advice(port)
+        );
         if tls::PORTS.contains(&port) {
             text = format!("{text}\n{}", lang.text("tls_note"));
         }
         return print(&text, lang);
     }
-    let Some(target) = &args.target else {
+    let mine = match args.my_network {
+        true => match mynet::mine() {
+            Some(network) => {
+                eprintln!("{}", lang.text("my_network").replace("{n}", &network));
+                Some(network)
+            }
+            None => return fail("no_network"),
+        },
+        false => None,
+    };
+    let Some(target) = args.target.as_ref().or(mine.as_ref()) else {
         return fail("usage");
     };
     let ports = match &args.ports {
@@ -193,11 +291,12 @@ async fn main() -> ExitCode {
         eprintln!("{target}: {}", ips[0]);
     }
 
-    let mut scripts = if args.no_checks {
-        Vec::new()
-    } else {
-        script::builtins()
-    };
+    let mut scripts = script::builtins();
+    let known = |name: &String| scripts.iter().any(|s| s.name() == name);
+    if !args.skip_check.iter().all(known) {
+        return fail("unknown_check");
+    }
+    scripts.retain(|s| !args.no_checks && !args.skip_check.iter().any(|n| n == s.name()));
     for path in &args.script {
         match script::load(path) {
             Ok(script) => scripts.push(script),
@@ -207,6 +306,21 @@ async fn main() -> ExitCode {
             }
         }
     }
+
+    // Read before scanning: a wrong file name must not cost a whole scan.
+    let previous = match &args.compare {
+        Some(path) => {
+            let read = std::fs::read_to_string(path).ok();
+            let usable =
+                |text: &String| report::changes(text, &scan::Scan::default(), &[], &[]).is_some();
+            match read.filter(usable) {
+                Some(text) => Some((path, text)),
+                None => return fail("bad_report"),
+            }
+        }
+        None => None,
+    };
+    let machine = args.json || args.csv || args.xml || args.grep;
 
     let mut opts = scan::Options {
         timeout: Duration::from_millis(args.timeout),
@@ -223,6 +337,7 @@ async fn main() -> ExitCode {
     };
     let ipv4 = ips.iter().all(IpAddr::is_ipv4);
     let addresses = ips.len();
+    let asked = previous.is_some().then(|| ips.clone());
     let ips = if discovery::worthwhile(addresses, ports.len()) && !args.all_hosts {
         warn_if_long(addresses * discovery::PORTS.len(), &opts, lang, ipv4);
         discovery::find(&ips, &opts, args.syn.then_some(args.rate)).await
@@ -230,6 +345,7 @@ async fn main() -> ExitCode {
         ips
     };
     opts.keep_all = ips.len() * ports.len() <= 20;
+    let done = progress(ips.len() * ports.len(), !machine);
     let mut half_open = None;
     if args.syn {
         let v4: Option<Vec<Ipv4Addr>> = ips
@@ -257,9 +373,17 @@ async fn main() -> ExitCode {
             scan::scan(&ips, &ports, &opts).await
         }
     };
+    done();
     result.skipped_hosts = addresses - ips.len();
-    let report = if args.json {
+    result.ports = ports;
+    let mut report = if args.json {
         output::json(&result, lang)
+    } else if args.csv {
+        report::csv(&result, lang)
+    } else if args.xml {
+        report::xml(&result, lang)
+    } else if args.grep {
+        report::grep(&result, lang)
     } else {
         output::table(
             &result,
@@ -268,5 +392,31 @@ async fn main() -> ExitCode {
             args.ports.is_none().then_some(target.as_str()),
         )
     };
-    print(&report, lang)
+    let no_colour = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+    if !machine && !no_colour && std::io::stdout().is_terminal() {
+        report = output::paint(&report, lang);
+    }
+    if let (Some((path, text)), Some(asked)) = (&previous, &asked) {
+        let changes = report::changes(text, &result, asked, &result.ports);
+        let changes = changes.expect("checked before the scan");
+        let file = path.display().to_string();
+        report = format!(
+            "{}\n\n{}",
+            report.trim_end(),
+            report::changes_text(&changes, &file, lang)
+        );
+    }
+    let mut written = true;
+    if let Some(path) = &args.html {
+        written &= write_file(path, &report::html(&result, lang, target), lang);
+    }
+    if let Some(path) = &args.save {
+        written &= write_file(path, &output::json(&result, lang), lang);
+    }
+    let printed = print(&report, lang);
+    if written {
+        printed
+    } else {
+        ExitCode::FAILURE
+    }
 }

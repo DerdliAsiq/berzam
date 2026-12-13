@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Current state
 
-Versions 0.1 to 0.7 are implemented. New product work is planned in `PLAN.md` first and waits for the user to write START. `TODO.md` (in Turkish; local, never committed) is the checklist of open items. `PLAN.md` (in Turkish) holds the scope of each version. Published at https://github.com/DerdliAsiq/berzam, branch `main`.
+Versions 0.1 to 0.8 are implemented. New product work is planned in `PLAN.md` first and waits for the user to write START. `TODO.md` (in Turkish; local, never committed) is the checklist of open items. `PLAN.md` (in Turkish) holds the scope of each version. Published at https://github.com/DerdliAsiq/berzam, branch `main`.
 
 The user writes Turkish; reply in Turkish.
 
@@ -27,7 +27,7 @@ Berzam (command `berzam`) is an open-source port scanner in Rust whose goal is i
 
 ## Architecture
 
-`src/main.rs` parses arguments (`clap`), resolves the target and picks the language. `parse.rs` handles port lists and CIDR, `scan.rs` the `tokio` connect scan and banner cleaning, `lang.rs` the texts, `output.rs` the table and JSON. The scanner is our own engine, not a wrapper around Nmap.
+`src/main.rs` parses arguments (`clap`), resolves the target and picks the language. `parse.rs` handles port lists and CIDR, `scan.rs` the `tokio` connect scan and banner cleaning, `lang.rs` the texts, `output.rs` the table and JSON (and `output::line`, what one port says in every format), `report.rs` CSV, XML, grep, HTML and `--compare`, `guess.rs` the operating system guess, `mynet.rs` `--my-network`. Every warning key `k` has a `k_do` action in `lang/*.txt`, and `lang/advice.txt` groups ports for the advice `--explain` gives. The scanner is our own engine, not a wrapper around Nmap.
 
 Texts are not in the code: `lang/{tr,az,en}.txt` hold `key=value` lines, where a port's value is `short|detail`, and `lang/services.txt` names the explained ports. They are embedded at compile time. A new port or key must be added to all three languages or `every_language_is_complete` fails. A port from 49152 up without a note of its own gets the `high_port` text; `recognise` looks only at a port's own note. `lang/services.txt` also extends the default scan (1-1024 plus these ports, `main.rs`), and every port named in `lang/signatures.txt` needs an explanation. For a new language see "Adding a language" in `README.md`, and also raise the array size in `lang::table`; English stays last.
 

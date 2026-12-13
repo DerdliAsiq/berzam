@@ -14,6 +14,8 @@ const FILES: [&str; 3] = [
     include_str!("../lang/en.txt"),
 ];
 const SERVICES: &str = include_str!("../lang/services.txt");
+/// Which advice a port gets.
+const ADVICE: &str = include_str!("../lang/advice.txt");
 /// Our own `port=text` hints. `^` means the banner starts with the text.
 const SIGNATURES: &str = include_str!("../lang/signatures.txt");
 
@@ -62,6 +64,15 @@ impl Lang {
         self.own(port)
             .or_else(|| self.get("high_port").filter(|_| port >= TEMPORARY))?
             .split_once('|')
+    }
+
+    /// What to do if this port is open.
+    pub fn advice(self, port: u16) -> &'static str {
+        let port = port.to_string();
+        let group = lines(ADVICE)
+            .find(|(_, ports)| ports.split(',').any(|p| p == port))
+            .map_or("default", |(group, _)| group);
+        self.text(&format!("advice_{group}"))
     }
 
     /// The explanation written for this very port.

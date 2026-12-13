@@ -11,6 +11,13 @@ Versions are `MAJOR.MINOR.PATCH`. Before 1.0, MINOR adds features and PATCH only
   for a web page, so a web server on port 21 is no longer called FTP. `--no-checks` turns this
   off; printer ports 9100-9107 are never asked.
 - A MySQL greeting is shown as `MySQL <version>`.
+- Every warning is followed by what to do, and `--explain` says what to do if the port is open.
+- `--my-network` scans the local network this machine is on.
+- `--csv`, `--xml`, `--grep`, `--html FILE`; `--save FILE` and `--compare FILE` say what opened and
+  closed since an earlier scan.
+- A guess at the operating system, from open ports, banners and, with `--syn`, the reply's TTL.
+- `--list-checks`, `--skip-check NAME`; colour (not with `NO_COLOR`) and a progress line, both
+  only on a terminal.
 
 ## 0.7.1 - 2026-12-13
 

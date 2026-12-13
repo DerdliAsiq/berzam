@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::io::{self, ErrorKind, Read};
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::sync::atomic::Ordering;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -120,6 +121,8 @@ struct Probe {
     sport: u16,
     secret: RandomState,
     answers: HashMap<SocketAddrV4, State>,
+    /// The time to live of one reply from each host.
+    ttl: HashMap<Ipv4Addr, u8>,
     /// Answers to a repeated SYN: what an earlier pass lost.
     recovered: usize,
 }
@@ -131,6 +134,11 @@ impl Probe {
         // Non-blocking: stops with WouldBlock when the queue is empty.
         while let Ok(n) = (&self.socket).read(&mut buf) {
             let pass = record(&mut self.answers, &self.secret, self.sport, &buf[..n]);
+            if pass.is_some() {
+                // Bytes 8 and 12..16 of the IP header record() has checked.
+                let from = Ipv4Addr::new(buf[12], buf[13], buf[14], buf[15]);
+                self.ttl.insert(from, buf[8]);
+            }
             self.recovered += usize::from(pass.is_some_and(|p| p > 0));
         }
     }
@@ -157,11 +165,13 @@ impl Probe {
 /// ones once more. While that still finds lost answers, it asks again at a quarter of
 /// the rate, up to `PASSES` times. Targets that never answer are missing from the result.
 /// Replies are never acknowledged: the kernel resets the half open connection.
+/// The second map is the time to live seen from each host.
+#[allow(clippy::type_complexity)]
 pub fn run(
     targets: impl Iterator<Item = SocketAddrV4> + Clone,
     wait: Duration,
     rate: u32,
-) -> io::Result<HashMap<SocketAddrV4, State>> {
+) -> io::Result<(HashMap<SocketAddrV4, State>, HashMap<Ipv4Addr, u8>)> {
     let socket = raw_socket()?;
     socket.set_nonblocking(true)?;
     // The system may cap this. Replies lost to a full buffer are asked for again.
@@ -176,6 +186,7 @@ pub fn run(
         sport,
         secret: RandomState::new(),
         answers: HashMap::new(),
+        ttl: HashMap::new(),
         recovered: 0,
     };
     let mut sources: HashMap<Ipv4Addr, Option<Ipv4Addr>> = HashMap::new();
@@ -198,6 +209,9 @@ pub fn run(
                 sleep(Duration::from_millis(1));
             }
             probe.send(source, target, attempt);
+            if attempt == 0 {
+                crate::scan::FINISHED.fetch_add(1, Ordering::Relaxed);
+            }
             probe.drain();
             sent += 1;
         }
@@ -226,7 +240,7 @@ pub fn run(
             rate = (rate / 4).max(rate.min(100));
         }
     }
-    Ok(probe.answers)
+    Ok((probe.answers, probe.ttl))
 }
 
 #[cfg(test)]

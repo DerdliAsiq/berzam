@@ -1,18 +1,35 @@
+use crate::guess;
 use crate::lang::{self, Identity, Lang, Source};
 use crate::scan::{Finding, Scan, State};
 use crate::script::{Level, Note};
 use crate::tls::{self, Cert};
 use serde_json::json;
+use std::net::IpAddr;
 use std::time::Duration;
 
+/// Something to worry about, and what to do about it.
+pub(crate) struct Warning {
+    pub text: String,
+    /// None for a user's script: we do not know what it found.
+    pub action: Option<&'static str>,
+}
+
+fn warning(key: &str, lang: Lang) -> Warning {
+    Warning {
+        text: lang.text(key).to_string(),
+        action: Some(lang.text(&format!("{key}_do"))),
+    }
+}
+
 /// What a beginner should hear about a certificate, if anything.
-fn cert_problem(cert: &Cert, lang: Lang) -> Option<String> {
+fn cert_problem(cert: &Cert, lang: Lang) -> Option<Warning> {
     match cert.days_left {
-        ..0 => Some(lang.text("cert_expired").to_string()),
-        0..=30 => Some(
-            lang.text("cert_expiring")
-                .replace("{d}", &cert.days_left.to_string()),
-        ),
+        ..0 => Some(warning("cert_expired", lang)),
+        0..=30 => {
+            let mut said = warning("cert_expiring", lang);
+            said.text = said.text.replace("{d}", &cert.days_left.to_string());
+            Some(said)
+        }
         _ => None,
     }
 }
@@ -26,8 +43,83 @@ fn say(note: &Note, lang: Lang) -> String {
     }
 }
 
-fn recognise(f: &Finding) -> Identity {
-    lang::recognise(f.port, f.banner.as_deref(), f.http)
+/// What one port says to the user, the same in every output format.
+pub(crate) struct Line<'a> {
+    pub f: &'a Finding,
+    pub found: Identity,
+    pub warnings: Vec<Warning>,
+    /// Script findings that are not warnings.
+    pub asides: Vec<String>,
+}
+
+pub(crate) fn line(f: &Finding, lang: Lang) -> Line<'_> {
+    let found = lang::recognise(f.port, f.banner.as_deref(), f.http);
+    let mut warnings: Vec<Warning> = f
+        .cert
+        .as_ref()
+        .and_then(|c| cert_problem(c, lang))
+        .into_iter()
+        .collect();
+    if found.source == Source::Different {
+        let usual = lang::service(f.port).unwrap_or("?");
+        let mut said = warning("port_mismatch", lang);
+        said.text = said
+            .text
+            .replace("{p}", &f.port.to_string())
+            .replace("{e}", usual);
+        warnings.push(said);
+    }
+    let mut asides = Vec::new();
+    for note in &f.notes {
+        if note.level != Level::Warn {
+            asides.push(say(note, lang));
+        } else if note.builtin {
+            warnings.push(warning(&note.text, lang));
+        } else {
+            warnings.push(Warning {
+                text: say(note, lang),
+                action: None,
+            });
+        }
+    }
+    Line {
+        f,
+        found,
+        warnings,
+        asides,
+    }
+}
+
+impl Line<'_> {
+    pub(crate) fn service(&self) -> Option<&'static str> {
+        self.found.id.and_then(lang::service)
+    }
+
+    /// Short explanation of what answers, or that we do not know it.
+    pub(crate) fn explanation(&self, lang: Lang) -> &'static str {
+        match self.found.id {
+            Some(id) => lang
+                .port(id)
+                .map_or(lang.text("unknown_port"), |port| port.0),
+            None => lang.text("unknown_reply"),
+        }
+    }
+
+    /// A closed or silent port has told us nothing, so it has no source.
+    pub(crate) fn source(&self) -> Option<Source> {
+        (self.f.state == State::Open).then_some(self.found.source)
+    }
+
+    pub(crate) fn banner(&self, lang: Lang) -> Option<&str> {
+        let unread = self.f.state == State::Open
+            && self.f.banner.is_none()
+            && self.f.cert.is_none()
+            && tls::PORTS.contains(&self.f.port);
+        match self.f.banner.as_deref() {
+            None if unread => Some(lang.text("tls_no_banner")),
+            banner => banner,
+        }
+    }
 }
 
 fn source_key(source: Source) -> &'static str {
@@ -38,22 +130,31 @@ fn source_key(source: Source) -> &'static str {
     }
 }
 
-/// Short explanation of what answers, or that we do not know it.
-fn explanation(id: Option<u16>, lang: Lang) -> &'static str {
-    match id {
-        Some(id) => lang
-            .port(id)
-            .map_or(lang.text("unknown_port"), |port| port.0),
-        None => lang.text("unknown_reply"),
-    }
-}
-
-fn state_key(state: State) -> &'static str {
+pub(crate) fn state_key(state: State) -> &'static str {
     match state {
         State::Open => "open",
         State::Closed => "closed",
         State::Filtered => "filtered",
     }
+}
+
+/// The guessed system of each host that shows clear signs of one.
+pub(crate) fn guesses(scan: &Scan, lang: Lang) -> Vec<(IpAddr, &'static str)> {
+    let mut hosts: Vec<(IpAddr, Vec<&Finding>)> = Vec::new();
+    // `found` is sorted by address.
+    for f in scan.found.iter().filter(|f| f.state == State::Open) {
+        match hosts.last_mut() {
+            Some((ip, ports)) if *ip == f.ip => ports.push(f),
+            _ => hosts.push((f.ip, vec![f])),
+        }
+    }
+    hosts
+        .into_iter()
+        .filter_map(|(ip, ports)| {
+            let key = guess::os(&ports, scan.ttl.get(&ip).copied())?;
+            Some((ip, lang.text(key)))
+        })
+        .collect()
 }
 
 /// Pads by characters, so that non-ASCII words stay aligned.
@@ -65,6 +166,7 @@ fn cell(text: &str, width: usize) -> String {
 pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>) -> String {
     let mut out = String::new();
     if !scan.found.is_empty() {
+        let lines: Vec<Line> = scan.found.iter().map(|f| line(f, lang)).collect();
         let mut rows = vec![[
             "col_port",
             "col_state",
@@ -73,62 +175,25 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
             "col_explanation",
         ]
         .map(|k| lang.text(k).to_string())];
-        let mut banners = vec![None];
-        let mut problems = vec![Vec::new()];
-        let mut asides = vec![String::new()];
         let mut hosts = vec![lang.text("col_host").to_string()];
-        for f in &scan.found {
-            let found = recognise(f);
-            // A closed or silent port has told us nothing, so there is no source.
-            let source = match f.state {
-                State::Open => lang.text(source_key(found.source)),
-                _ => "",
-            };
+        for line in &lines {
             rows.push([
-                format!("{}/tcp", f.port),
-                lang.text(state_key(f.state)).to_string(),
-                found.id.and_then(lang::service).unwrap_or("?").to_string(),
-                source.to_string(),
-                explanation(found.id, lang).to_string(),
+                format!("{}/tcp", line.f.port),
+                lang.text(state_key(line.f.state)).to_string(),
+                line.service().unwrap_or("?").to_string(),
+                line.source()
+                    .map_or("", |source| lang.text(source_key(source)))
+                    .to_string(),
+                line.explanation(lang).to_string(),
             ]);
-            let unread = f.state == State::Open
-                && f.banner.is_none()
-                && f.cert.is_none()
-                && tls::PORTS.contains(&f.port);
-            let (warnings, rest): (Vec<&Note>, Vec<&Note>) =
-                f.notes.iter().partition(|n| n.level == Level::Warn);
-            let mut under: Vec<String> = f
-                .cert
-                .as_ref()
-                .and_then(|c| cert_problem(c, lang))
-                .into_iter()
-                .collect();
-            if found.source == Source::Different {
-                let usual = lang::service(f.port).unwrap_or("?");
-                under.push(
-                    lang.text("port_mismatch")
-                        .replace("{p}", &f.port.to_string())
-                        .replace("{e}", usual),
-                );
-            }
-            under.extend(warnings.into_iter().map(|n| say(n, lang)));
-            problems.push(under);
-            asides.push(
-                rest.into_iter()
-                    .map(|n| format!("  {}", say(n, lang)))
-                    .collect(),
-            );
-            banners.push(match f.banner.as_deref() {
-                None if unread => Some(lang.text("tls_no_banner")),
-                banner => banner,
-            });
-            hosts.push(f.ip.to_string());
+            hosts.push(line.f.ip.to_string());
         }
         let width = |i: usize| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0);
         let widths = [width(0), width(1), width(2), width(3)];
         let host_width = hosts.iter().map(|h| h.chars().count()).max().unwrap_or(0);
-        let lines = rows.iter().zip(&banners).zip(&hosts);
-        for (((row, banner), host), (aside, under)) in lines.zip(asides.iter().zip(&problems)) {
+        // The first row is the heading, which has no line of its own.
+        let under = std::iter::once(None).chain(lines.iter().map(Some));
+        for ((row, host), line) in rows.iter().zip(&hosts).zip(under) {
             if show_host {
                 out += &cell(host, host_width);
             }
@@ -136,16 +201,31 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
                 out += &cell(&row[i], widths[i]);
             }
             out += &row[4];
-            if let Some(banner) = banner {
+            let Some(line) = line else {
+                out.push('\n');
+                continue;
+            };
+            if let Some(banner) = line.banner(lang) {
                 out += &format!("  [{banner}]");
             }
-            out += aside;
+            for aside in &line.asides {
+                out += &format!("  {aside}");
+            }
             out.push('\n');
-            for problem in under {
-                out += &format!("         ! {problem}\n");
+            for warning in &line.warnings {
+                out += &format!("         ! {}\n", warning.text);
+                if let Some(action) = warning.action {
+                    out += &format!("         → {action}\n");
+                }
             }
         }
         out.push('\n');
+    }
+    for (ip, guess) in guesses(scan, lang) {
+        if show_host {
+            out += &format!("{ip}: ");
+        }
+        out += &format!("{guess}\n");
     }
 
     let open: Vec<_> = scan
@@ -169,7 +249,7 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
     }
     let explainable = open
         .iter()
-        .filter_map(|f| recognise(f).id)
+        .filter_map(|f| line(f, lang).found.id)
         .find(|&id| lang.port(id).is_some());
     if let Some(id) = explainable {
         out += &format!(
@@ -197,6 +277,31 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
     out
 }
 
+/// Colours a table for a terminal: warnings yellow, the open state green. Banners
+/// are cleaned of control characters, so they cannot add codes of their own.
+pub fn paint(table: &str, lang: Lang) -> String {
+    let open = lang.text("open");
+    let lines = table.split('\n').map(|line| {
+        if line.starts_with("         ! ") {
+            return format!("\u{1b}[33m{line}\u{1b}[0m");
+        }
+        // The state is the word after the first "/tcp" and its padding.
+        let state = line.find("/tcp ").and_then(|at| {
+            let rest = line[at + 4..].trim_start_matches(' ');
+            rest.starts_with(open).then(|| line.len() - rest.len())
+        });
+        match state {
+            Some(at) => format!(
+                "{}\u{1b}[32m{open}\u{1b}[0m{}",
+                &line[..at],
+                &line[at + open.len()..]
+            ),
+            None => line.to_string(),
+        }
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 /// A warning for a scan that may take long. None if it cannot.
 pub fn long_scan(worst: Duration, lang: Lang, syn_would_help: bool) -> Option<String> {
     let secs = worst.as_secs();
@@ -214,19 +319,38 @@ pub fn long_scan(worst: Duration, lang: Lang, syn_would_help: bool) -> Option<St
     Some(warning)
 }
 
+/// "1-1024,3306": what `parse::ports` reads back.
+fn ranges(ports: &[u16]) -> String {
+    let mut ranges: Vec<(u16, u16)> = Vec::new();
+    for &port in ports {
+        match ranges.last_mut() {
+            Some((_, last)) if last.checked_add(1) == Some(port) => *last = port,
+            _ => ranges.push((port, port)),
+        }
+    }
+    let written: Vec<String> = ranges
+        .iter()
+        .map(|&(a, b)| match a == b {
+            true => a.to_string(),
+            false => format!("{a}-{b}"),
+        })
+        .collect();
+    written.join(",")
+}
+
 pub fn json(scan: &Scan, lang: Lang) -> String {
     let ports: Vec<_> = scan
         .found
         .iter()
         .map(|f| {
-            let found = recognise(f);
+            let line = line(f, lang);
             json!({
                 "ip": f.ip.to_string(),
                 "port": f.port,
                 "protocol": "tcp",
                 "state": state_key(f.state),
-                "service": found.id.and_then(lang::service),
-                "identified": (f.state == State::Open).then_some(match found.source {
+                "service": line.service(),
+                "identified": line.source().map(|source| match source {
                     Source::Reply => "reply",
                     Source::Guess => "guess",
                     Source::Different => "different",
@@ -252,15 +376,25 @@ pub fn json(scan: &Scan, lang: Lang) -> String {
                         &n.text
                     },
                 })).collect::<Vec<_>>(),
-                "explanation": found.id.and_then(|id| lang.port(id)).map(|p| p.0),
+                "warnings": line.warnings.iter().map(|w| json!({
+                    "text": w.text,
+                    "action": w.action,
+                })).collect::<Vec<_>>(),
+                "explanation": line.found.id.and_then(|id| lang.port(id)).map(|p| p.0),
             })
         })
+        .collect();
+    let guesses: Vec<_> = guesses(scan, lang)
+        .into_iter()
+        .map(|(ip, guess)| json!({"ip": ip.to_string(), "guess": guess}))
         .collect();
     let report = json!({
         "ports": ports,
         "closed": scan.closed,
         "filtered": scan.filtered,
         "skipped_hosts": scan.skipped_hosts,
+        "ports_scanned": ranges(&scan.ports),
+        "os_guesses": guesses,
     });
     serde_json::to_string_pretty(&report).expect("plain JSON values")
 }

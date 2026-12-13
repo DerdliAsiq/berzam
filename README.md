@@ -12,6 +12,8 @@ cargo build --release
 ./target/release/berzam --explain 3389 --lang tr
 ./target/release/berzam 192.168.1.0/24 --all-hosts
 ./target/release/berzam 192.168.1.10 --no-checks
+./target/release/berzam --my-network --html report.html
+./target/release/berzam 192.168.1.1 --save last.json --compare last.json
 ./target/release/berzam 192.168.1.10 --script mysmtp.rhai
 sudo ./target/release/berzam 192.168.1.1 -p 1-65535 --syn
 ```
@@ -32,6 +34,18 @@ The first line below installs the newest development state; `--update` then foll
 cargo install --git https://github.com/DerdliAsiq/berzam
 berzam --update
 ```
+
+## Reports
+
+`--json`, `--csv`, `--xml` and `--grep` (one tab separated line per port) print for programs;
+`--html FILE` also writes a page that fetches nothing. Text from the scanned machine is escaped
+for each format.
+
+`--save FILE` keeps a scan; `--compare FILE` then says which ports opened or closed, judging only
+the ports both scans looked at. The two names may be the same file.
+
+The guess at the operating system comes from a few clear signs (open ports, banners, the TTL of
+a `--syn` reply). It is a guess, and often there is none.
 
 ## What answers on a port
 
@@ -61,7 +75,8 @@ On some open ports Berzam asks one more question and tells you if something is w
 | 6379 | Redis: is a password asked? Only `PING` is sent |
 | web ports | The front page's title |
 
-They run by default; `--no-checks` turns them off. To write your own, see
+They run by default; `--no-checks` turns them off, `--skip-check NAME` one of them, and
+`--list-checks` names them. To write your own, see
 [scripts/README.md](scripts/README.md).
 
 **Run only scripts you trust.** The closed environment is one layer of defence, not a guarantee,
@@ -93,7 +108,7 @@ root).
 
 ## Limits of version 0.8
 
-- No UDP or operating system detection. SYN scan is IPv4 only.
+- No UDP. The operating system is only guessed. SYN scan is IPv4 only.
 - IPv6 link-local addresses (`fe80::`) cannot be scanned.
 - After a SYN scan, open ports get one full connection to read the banner.
 - On a very lossy network or a VPN a port can still be missed: raise `--timeout`.
