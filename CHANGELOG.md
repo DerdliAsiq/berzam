@@ -2,6 +2,13 @@
 
 Versions are `MAJOR.MINOR.PATCH`. Before 1.0, MINOR adds features and PATCH only fixes bugs.
 
+## 0.6.1 - 2026-12-13
+
+- Fixes 0.6.0 missing open ports where packets are dropped, a VPN above all: the connect scan now
+  notices lost SYNs (a silent port that answers when asked again) and opens fewer connections,
+  starting at 256. `--syn` asks again at a quarter of the rate, up to six passes.
+- Slower than 0.6.0 where there is loss.
+
 ## 0.6.0 - 2026-12-13
 
 - Faster: the wait for a port shrinks once the host has answered, ports that stayed silent are

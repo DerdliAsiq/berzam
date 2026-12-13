@@ -16,7 +16,7 @@ const ACK: u8 = 0x10;
 /// Silence that ends the wait before the second attempt.
 const QUIET: Duration = Duration::from_millis(300);
 /// Most times a silent target is asked.
-const PASSES: u32 = 4;
+const PASSES: u32 = 6;
 
 /// The Internet checksum (RFC 1071). Every part but the last must have even length.
 fn checksum(parts: &[&[u8]]) -> u16 {
@@ -154,8 +154,8 @@ impl Probe {
 }
 
 /// Sends a SYN to every target at `rate` packets per second, then asks the silent
-/// ones once more. While that still finds lost answers, it asks again at half the
-/// rate, up to `PASSES` times. Targets that never answer are missing from the result.
+/// ones once more. While that still finds lost answers, it asks again at a quarter of
+/// the rate, up to `PASSES` times. Targets that never answer are missing from the result.
 /// Replies are never acknowledged: the kernel resets the half open connection.
 pub fn run(
     targets: impl Iterator<Item = SocketAddrV4> + Clone,
@@ -222,7 +222,8 @@ pub fn run(
             if probe.recovered == recovered {
                 break;
             }
-            rate = (rate / 2).max(rate.min(100));
+            // A quarter: a path that drops must be gone below within a few passes.
+            rate = (rate / 4).max(rate.min(100));
         }
     }
     Ok(probe.answers)

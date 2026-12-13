@@ -56,8 +56,10 @@ network this can miss a device behind a strict firewall: use `--all-hosts`.
 
 `--timeout` (1500 ms) is the longest wait for a port. Once a host has answered, its silent ports
 are waited for less, at least a fifth of `--timeout` and never under 300 ms, and then asked a
-second time. `--concurrency` (2000) is the number of connections open at once: lower it for a
-weak router or a slow link, and raise `--timeout` for a lossy one.
+second time. `--concurrency` (2000) is the most connections open at once. The scan starts with
+256 and follows the path: when a port answers only on the second try, something was dropped, and
+it opens fewer. On a narrow path, a VPN for one, a full scan takes minutes. Raise `--timeout`
+for a lossy network.
 
 ## Limits of version 0.6
 

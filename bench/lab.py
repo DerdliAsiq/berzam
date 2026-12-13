@@ -6,7 +6,8 @@ only 10.9.0.0/24 inside the new namespaces is scanned. Each scan runs 3 times. A
 --only-discovery only the host discovery check runs:
 
 For quick experiments, --try "ARGS" (repeatable) runs only berzam with those extra arguments, and
---only temiz,kayip,duvar picks the networks.
+--only temiz,kayip,duvar,dar picks the networks. "dar" is a path that drops SYNs above a limit, as
+a VPN can; it is scanned on about 10,000 ports.
 
     cargo build --release
     unshare -rn sh -c 'ip link set lo up && python3 -I bench/lab.py "$PWD/target/release/berzam"'
@@ -17,7 +18,7 @@ BERZAM, TARGET = sys.argv[1], "10.9.0.2"
 RUSTSCAN = sys.argv[sys.argv.index("--rustscan") + 1] if "--rustscan" in sys.argv else None
 REPEAT = 3
 TRY = [sys.argv[i + 1] for i, a in enumerate(sys.argv) if a == "--try"]
-ONLY = sys.argv[sys.argv.index("--only") + 1].split(",") if "--only" in sys.argv else ["temiz", "kayip", "duvar"]
+ONLY = sys.argv[sys.argv.index("--only") + 1].split(",") if "--only" in sys.argv else ["temiz", "kayip", "duvar", "dar"]
 def sh(cmd): return subprocess.run(cmd, shell=True, capture_output=True, text=True)
 server = '''
 import socket, sys, time
@@ -52,16 +53,18 @@ try:
             found = {p["port"] for p in json.loads(r.stdout)["ports"] if p["state"] == "open"}
             # A silent fall back to the connect scan would make the --syn numbers lies.
             assert "--syn" not in args or "SYN" not in r.stderr, r.stderr
-        return took, want - found
+        silent = json.loads(r.stdout).get("filtered") if args.startswith(BERZAM) else None
+        return took, want - found, silent
     def run(name, args):
         results = [once(args)]
         # Runs over a minute are repeated no further.
         while len(results) < REPEAT and results[0][0] < 60:
             results.append(once(args))
-        times = sorted(t for t, _ in results)
-        missed = set().union(*(m for _, m in results))
+        times = sorted(t for t, _, _ in results)
+        missed = set().union(*(m for _, m, _ in results))
+        silent = [s for _, _, s in results if s is not None]
         print(f"{name:14} median {statistics.median(times):7.2f}s  min {times[0]:7.2f}  max {times[-1]:7.2f}"
-              f"  n={len(times)}  missed={sorted(missed)}", flush=True)
+              f"  n={len(times)}  missed={sorted(missed)}  silent={silent}", flush=True)
     print(sh("nmap --version").stdout.splitlines()[0])
     if "--only-discovery" not in sys.argv:
         full = f"{BERZAM} {TARGET} -p 1-65535 --json"
@@ -89,6 +92,20 @@ try:
         ports = ",".join(map(str, sorted(want)))
         assert sh(n + f"nft add rule ip t in tcp dport != '{{{ports}}}' drop").returncode == 0
         all_runs("duvar", "guvenlik duvarli cihaz (acik olmayan her port sessiz)")
+    if "dar" in ONLY and "--only-discovery" not in sys.argv:
+        sh(n + "nft flush chain ip t in"); sh(n + "tc qdisc del dev v1 root"); sh("tc qdisc del dev v0 root")
+        assert sh(n + "tc qdisc add dev v1 root netem delay 47ms limit 20000").returncode == 0
+        assert sh("tc qdisc add dev v0 root netem delay 47ms limit 20000").returncode == 0
+        few = "-p 1-10000,20000,40000,55555,65535"
+        for limit in [300, 1000, 3000]:
+            print(f"--- dar yol: 94ms gecikme, saniyede {limit} SYN'den fazlasi dusuyor", flush=True)
+            sh(n + "nft flush chain ip t in")
+            policer = f"tcp flags '&' '(syn|ack)' == syn limit rate over {limit}/second burst 100 packets drop"
+            r = sh(n + f"nft add rule ip t in {policer}"); assert r.returncode == 0, r.stderr
+            for extra in TRY or ["--timeout 3000", "--timeout 3000 --syn"]:
+                ports = "" if "-p " in extra else few
+                run(extra, f"{BERZAM} {TARGET} {ports} --json {extra}")
+        sh(n + "nft flush chain ip t in"); sh(n + "tc qdisc del dev v1 root"); sh("tc qdisc del dev v0 root")
     # Host discovery: the peer drops everything here, so only ARP can show it exists.
     assert sh(n + "nft add rule ip t in ip protocol tcp drop").returncode == 0
     r = sh(f"{BERZAM} 10.9.0.0/29 -p 22,80 --json")

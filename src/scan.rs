@@ -94,6 +94,55 @@ fn greeting_wait(longest: Duration) -> Duration {
     (longest / 3).max(Duration::from_millis(500)).min(longest)
 }
 
+/// Fewest connections open at once, however much is lost.
+const NARROWEST: usize = 16;
+
+/// How many connections may be open at once. A path (a VPN above all) drops what
+/// it cannot carry, so the number follows what is lost: a silent port that answers
+/// when asked again had its SYN or the reply dropped. A filtered one never does.
+struct Pace {
+    window: usize,
+    most: usize,
+    /// Loss was seen: grow slowly from now on.
+    lost: bool,
+    done: usize,
+    answered: usize,
+    recovered: usize,
+}
+
+impl Pace {
+    fn new(most: usize) -> Pace {
+        Pace {
+            window: most.min(256),
+            most,
+            lost: false,
+            done: 0,
+            answered: 0,
+            recovered: 0,
+        }
+    }
+
+    /// Counts one finished probe; decides again after each windowful.
+    fn count(&mut self, answered: bool, asked_again: bool) {
+        self.done += 1;
+        self.answered += usize::from(answered);
+        self.recovered += usize::from(answered && asked_again);
+        if self.done < self.window.max(64) {
+            return;
+        }
+        // Some random loss is normal and no reason to slow down.
+        if self.recovered >= 3 && self.recovered * 20 > self.answered {
+            self.window = (self.window / 2).max(NARROWEST.min(self.most));
+            self.lost = true;
+        } else if self.lost {
+            self.window = (self.window + (self.window / 8).max(4)).min(self.most);
+        } else {
+            self.window = (self.window * 2).min(self.most);
+        }
+        (self.done, self.answered, self.recovered) = (0, 0, 0);
+    }
+}
+
 /// Ports where the server waits for the client to speak first, in plain HTTP.
 const HTTP_PORTS: [u16; 8] = [80, 81, 3000, 5000, 8000, 8008, 8080, 8888];
 
@@ -414,31 +463,107 @@ pub async fn scan(ips: &[IpAddr], ports: &[u16], opts: &Options) -> Scan {
     let mut targets = ports
         .iter()
         .flat_map(|&port| ips.iter().map(move |&ip| SocketAddr::new(ip, port)));
-    // Silent ports that had a single SYN: asked once more when the others are sent.
+    // Silent ports to ask again, and those given up on.
     let mut again = VecDeque::new();
+    let mut silent = Vec::new();
     let opts = *opts;
-    loop {
-        while tasks.len() < opts.concurrency.max(1) {
-            let (addr, first) = match targets.next() {
-                Some(addr) => (addr, true),
-                None => match again.pop_front() {
-                    Some(addr) => (addr, false),
-                    None => break,
-                },
+    let mut pace = Pace::new(opts.concurrency.max(1));
+    for sweep in 0..4 {
+        let mut late = 0;
+        loop {
+            while tasks.len() < pace.window {
+                // Asked again first: the sooner a loss shows, the sooner we slow down.
+                let (addr, second) = match again.pop_front() {
+                    Some(addr) => (addr, true),
+                    None => match targets.next() {
+                        Some(addr) => (addr, false),
+                        None => break,
+                    },
+                };
+                // Where packets are lost or queued, the second try is a patient one.
+                let clock = if second && pace.lost {
+                    Arc::default()
+                } else {
+                    Arc::clone(&clocks[&addr.ip()])
+                };
+                let asked = probe(addr, opts, clock);
+                tasks.spawn(async move { (asked.await, second) });
+            }
+            let Some(done) = tasks.join_next().await else {
+                break;
             };
-            let asked = probe(addr, opts, clocks[&addr.ip()].clone());
-            tasks.spawn(async move { (asked.await, first) });
+            let ((finding, hurried), second) = done.expect("probe task panicked");
+            let answered = finding.state != State::Filtered;
+            pace.count(answered, second);
+            if answered {
+                late += usize::from(second);
+                result.add(finding, opts.keep_all);
+            } else if hurried && !second {
+                again.push_back(SocketAddr::new(finding.ip, finding.port));
+            } else {
+                silent.push(finding);
+            }
         }
-        let Some(done) = tasks.join_next().await else {
+        // Where SYNs were lost, silence proves little: ask the silent ones once
+        // more, at the pace found by now, while that still turns something up.
+        if !pace.lost || (sweep > 0 && late == 0) || sweep == 3 {
             break;
-        };
-        let ((finding, hurried), first) = done.expect("probe task panicked");
-        if hurried && first {
-            again.push_back(SocketAddr::new(finding.ip, finding.port));
-        } else {
-            result.add(finding, opts.keep_all);
         }
+        again.extend(silent.drain(..).map(|f| SocketAddr::new(f.ip, f.port)));
+    }
+    for finding in silent {
+        result.add(finding, opts.keep_all);
     }
     result.found.sort_by_key(|f| (f.ip, f.port));
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One windowful in which `answered` ports answered, `recovered` of them when
+    /// asked a second time.
+    fn windowful(pace: &mut Pace, answered: usize, recovered: usize) {
+        for i in 0..pace.window.max(64) {
+            pace.count(i < answered, i < recovered);
+        }
+    }
+
+    #[test]
+    fn the_pace_follows_loss() {
+        let mut pace = Pace::new(2000);
+        assert_eq!(pace.window, 256);
+        windowful(&mut pace, 256, 0);
+        assert_eq!(pace.window, 512);
+        // One in a hundred is ordinary loss.
+        windowful(&mut pace, 500, 5);
+        assert_eq!(pace.window, 1024);
+        // Half of the answers needed a second try.
+        windowful(&mut pace, 100, 50);
+        assert_eq!(pace.window, 512);
+        // After a loss it grows slowly.
+        windowful(&mut pace, 512, 0);
+        assert_eq!(pace.window, 576);
+        for _ in 0..20 {
+            windowful(&mut pace, 60, 30);
+        }
+        assert_eq!(pace.window, NARROWEST);
+    }
+
+    #[test]
+    fn silence_alone_does_not_slow_the_scan() {
+        // A firewall: nothing answers, also not the second time.
+        let mut pace = Pace::new(2000);
+        for _ in 0..8 {
+            windowful(&mut pace, 0, 0);
+        }
+        assert_eq!(pace.window, 2000);
+        // A limit asked for by the user is never exceeded.
+        let mut narrow = Pace::new(4);
+        windowful(&mut narrow, 64, 0);
+        assert_eq!(narrow.window, 4);
+        windowful(&mut narrow, 64, 64);
+        assert_eq!(narrow.window, 4);
+    }
 }

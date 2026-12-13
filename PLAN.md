@@ -372,6 +372,60 @@ nmap sütunları aynı düzenekteki v0.5 ölçümünden.
 - Berzam ayarlı nmap'ten hâlâ hızlı **değil** (temiz ve güvenlik duvarlı ağda).
 - Zayıf bir ev modeminde 2000 eşzamanlı bağlantı **denenmedi**; sanal ağ bunu göstermez.
 
+### v0.6.1: v0.6.0 VPN üzerinde port kaçırıyordu (13.12.2026)
+
+Gerçek bir VPN hedefinde v0.6.0 ilk 10.000 portta nmap'in bulduğu beş açık porttan üçünü
+kaçırdı (445, 3389, 5985) ve portların çoğunu "filtreli" gösterdi. VPN arabiriminde 131 bin paket
+gönderilmiş, 18 bin alınmış, yerelde paket düşmemişti: yol, aynı anda gelen SYN yığınını
+taşımıyordu. `bench/lab.py` böyle bir senaryo içermediği için görülmedi; artık içeriyor (`dar`).
+
+Düzeltme: ikinci denemede cevap veren sessiz port kayıp sayılır, eşzamanlılık yarıya iner (256 ile
+başlar, kayıpsız yolda ikiye katlanır).
+
+| Senaryo | berzam 0.6.0 | berzam 0.6.1 | 0.6.1 `--syn` |
+|---|---|---|---|
+| Temiz ağ | 1,6 sn | 1,6 sn | 9,9 sn |
+| 40 ms gecikme, %1 kayıp | 2,3 sn | **12,0 sn** | 13,0 sn |
+| Açık olmayan her port sessiz | 20 sn | 21 sn | 16,4 sn |
+| Dar yol, saniyede 300 SYN (10.004 port) | ölçülmedi | 44 sn | 57 sn |
+| Dar yol, saniyede 1000 SYN | 10 açık porttan 5'i kaçtı | 23 sn | 22 sn |
+| Dar yol, saniyede 3000 SYN | ölçülmedi | 18 sn | 10 sn |
+
+Aynı gerçek VPN hedefinde v0.6.1: ilk 10.000 portta nmap ile aynı beş açık port, 21 sn; 65.535
+portta 13 açık, 0 filtreli, 111 sn. v0.6.0 bunların 8'ini kaçırmıştı.
+
+v0.6.1 bu senaryoların hiçbirinde port kaçırmadı. Kayıplı ağ hedefi (4 sn) artık tutmuyor:
+düzeneğin 1000 paketlik kuyruğu gerçekten taşıyor. Hızlandırmak sonraki iş.
+
+**Bozuk veri testlerinin kapsamı** (`src/fuzz.rs`, sabit tohumlar, çökme ve temizlenmemiş metin
+yok): banner ve sayfa başlığı (20.000 tur, üç örnek), sertifika (20.000), SYN cevabı (100.000),
+port, CIDR ve ARP girdileri (20.000), hazır kontroller (her biri 100 tur).
+
+## DeepSeek ikinci inceleme: analiz (13.12.2026)
+
+**Haklı olduğu yerler:** farkımız açıklama ama Windows hedefte sekiz açık port `?` çıktı; sürümlerin
+"bitti" ölçütü yok; man sayfası ve `debian/` geç; Kali için kullanıcı kitlesi gerekiyor.
+
+**Katılmadığım yerler:** sürüm numaralarını sıkıştırmak tek başına bir şey kazandırmaz; `cargo-fuzz`
+Debian'a uymaz; "17 imza = ürünün çekirdeği" eksik bir okuma, açıklamalar `lang/*.txt` içinde 96
+port için var, `signatures.txt` yalnız banner ipuçları.
+
+**Kali iddiaları (13.12.2026'da bakıldı):** RustScan'in Kali 2026.3'e girdiği ve politikanın işlev,
+çakışma, lisans (serbest dağıtım) ve kaynak sorularını sorduğu doğrulandı. Lufa'nın reddi, zscan ve
+RustScan başvurularının durumu **doğrulanamadı**.
+
+**Önerilen sıra (karar bekliyor):**
+
+| Sürüm | İçerik | Bitti sayılır |
+|---|---|---|
+| 0.6.1 | Kaçan port düzeltmesi | Gerçek hedefte nmap ile aynı portlar (sağlandı), yayınlanmış |
+| 0.7 | Açıklama içeriği: eksik port açıklamaları, "ne yapmalı" satırları, imzalar, man sayfası | Bir Windows ve bir Linux hedefte her açık portun açıklaması var |
+| 0.8 | Dağıtım: `debian/`, hazır ikili, XML ve CSV, `--list-checks`, `--my-network`, rapor | `.deb` kurulup çalışıyor, hazır ikili GitHub'da |
+| 0.9 | Derinlik: protokol probları, 15 kontrole tamamlama, kategoriler, UDP, IPv6 | 15 kontrol, her biri testli ve üç dilde |
+| 1.0 | Ana dil incelemesi, kararlı komutlar ve JSON, sonra Kali başvurusu | Gerçek kullanıcılardan geri bildirim var |
+
+Kabul edilene kadar aşağıdaki yol haritası geçerlidir.
+
 ## Yol haritası (v0.6 – 1.0)
 
 13.12.2026'da "sonraki özellikleri sormadan planla" isteğiyle yazıldı. Buradaki seçimler
