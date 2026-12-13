@@ -1,4 +1,4 @@
-# Berzam: analiz ve plan (v0.6 yazıldı)
+# Berzam: analiz ve plan (v0.7 yazıldı)
 
 ## Amaç
 
@@ -401,6 +401,131 @@ düzeneğin 1000 paketlik kuyruğu gerçekten taşıyor. Hızlandırmak sonraki 
 yok): banner ve sayfa başlığı (20.000 tur, üç örnek), sertifika (20.000), SYN cevabı (100.000),
 port, CIDR ve ARP girdileri (20.000), hazır kontroller (her biri 100 tur).
 
+## Denetim: bulunan hatalar (13.12.2026; 1-4 yapıldı, kalanı START bekliyor)
+
+70 test geçiyor, `clippy` ve `fmt` temiz; aşağıdakileri testler görmüyor. Denemeler ağ ad alanında
+(`unshare -rn`) yapıldı.
+
+**Sıra önerisi (değiştirilebilir):** 1-4 v0.7.0'a girdi, kalanı v0.8'den önce. Önce 1 (denenmiş çözümü var, kod siliyor),
+sonra 2-4, sonra 5-7. 
+
+### Hatalar (yapıldı)
+
+Dördünün de düzeltmesiz başarısız olan testi var. 3 numaranınki yalnız `unshare -rn` içinde çalışır,
+rotası olan makinede atlanır. 3 numara yalnız ilk adrese ve "ağa ulaşılamıyor" hatasına bakar.
+
+1. **Büyük ağda kontrol uyarıları sessizce kayboluyor** (`script::run`). Süre sınırı iş sıraya
+   girince başlıyor; 512 iş parçacığı dolunca bekleyenlerin sonucu atılıyor. Yavaş cevap veren
+   (1,2 sn) sahte Redis: 4.094 açık portta 2.816, 8.190'da yine 2.816 uyarı.
+   - Çözüm: `timeout_at` sınırını kaldır; her betiğin kendi süresi var. Kopyada denendi: 4.094/4.094
+     ve 8.190/8.190, süre aynı.
+   - Bitti: açık port sayısı kadar uyarı.
+2. **Yerel IPv6 adresi (`fe80::1%eth0`) hep "filtreli"** (`main::resolve`). Ağ kartı bilgisi atılıyor.
+   - Çözüm (öneri): açık bir mesajla reddet. Tam destek adresin bağlantılara kadar taşınmasını
+     ister, sonraya.
+   - Bitti: böyle bir adreste "cevap yok" denmiyor.
+3. **Bu bilgisayardan hedefe yol yokken "cihaz kapalı olabilir" deniyor** (`scan::probe`, Wi-Fi
+   kapalı veya VPN düşmüş).
+   - Çözüm: taramadan önce yol var mı bak, ayrı mesaj yaz (üç dil dosyasına).
+   - Bitti: rotasız adreste yeni mesaj çıkıyor. Yerel ağda cevapsız cihaz bugünkü gibi kalır.
+4. **Çıktı yazılamazsa çıkış kodu 0** (`main::print`; `--json > /dev/full` sessiz).
+   - Çözüm: yalnız kapanan boruyu yok say, diğer hatada mesaj yaz ve 1 ile çık.
+   - Bitti: `/dev/full` denemesi testte; `closed_pipe_is_not_a_crash` geçiyor.
+
+### Düzeltilse iyi
+
+5. **Ağ taramasında istenen port bulunamayabiliyor.** `-p 5432` istendi, açık 5432'si olup 11 yoklama
+   portunu engelleyen cihaz atlandı; `--all-hosts` buldu. Sorun yerel ağın dışında (ARP orada yok).
+   - Çözüm: istenen port sayısı 11 veya daha azsa ön elemeyi atla.
+6. **Her cevapsız port bellekte tam sonuç kaydı tutuyor** (`scan::scan`, `silent`). Port başına
+   yaklaşık 160 bayt: 254 bin sessiz portta 210 MB, 1 milyonda 328 MB. Güvenlik duvarlı bir /24'te
+   tüm portlar için hesapla yaklaşık 2,7 GB (ölçülmedi).
+   - Çözüm: yalnız adresi tut, filtreli sayısını say.
+7. **0.6.1'in "cevapsızları yeniden sor" döngüsünün testi yok.** Döngü tek tura indirilince 70 testin
+   hepsi geçiyor.
+   - Çözüm: `tests/timing.rs` içinde, döngü olmadan başarısız olan bir test.
+
+### Küçük işler
+
+8. `tls::read` yalnız testlerde kullanılıyor: sil, testler `read_on` çağırsın.
+9. Boş `Finding` üç yerde ayrı kuruluyor: tek `Finding::new`.
+10. `--explain 50000` başlığında `?` görünüyor: servis adı yoksa yazma.
+11. `--explain` ile `--json` sessizce yok sayılıyor.
+12. Alan adıyla taramada tabloda hangi adresin tarandığı yazmıyor.
+
+**Bakılmadı:** `bench/lab.py` ve `laptop.py`, gerçek yerel ağ ve VPN, gerçek SMB ve FTP sunucuları,
+Debian paketleriyle derleme, Azerbaycanca ve İngilizce metinlerin tamamı.
+
+## v0.8: servisi port numarasından değil cevabından tanımak (START bekliyor)
+
+**Ölçüm (13.12.2026, 21 numaralı porta sahte servisler):**
+
+| 21'de çalışan | Berzam'ın dediği | |
+|---|---|---|
+| FTP | FTP | doğru |
+| SSH | SSH | doğru |
+| web sunucusu | FTP, banner yok | yanlış |
+| SMTP (Postfix) | FTP, banner SMTP diyor | yanlış |
+| MariaDB | FTP, banner MariaDB diyor | yanlış |
+| bilinmeyen program | FTP | yanlış |
+| hiç konuşmayan | FTP | tahmin, ama kesin gibi yazılıyor |
+
+**Neden:** portun kendi açıklamasını yalnız SSH banner'ı geçebiliyor (`lang::identify`); web sunucusu
+ilk sözü istemciden bekliyor ve 21'de ona soru sorulmuyor; tahmin ile tanıma aynı görünüyor.
+
+**Yapılacak:**
+1. Kendini selamıyla tanıtan protokoller (FTP, SSH, SMTP, POP3, IMAP, MySQL, VNC): porttan beklenen
+   ile gelen cevap farklıysa gelen gösterilir ve uyarılır: "21'de genelde FTP olur, burada e-posta
+   sunucusu cevap veriyor". Diğer portların notu bugünkü gibi kalır (5985, 9200 HTTP konuşsa da
+   adını korur).
+2. Selam beklenen veya hiç bilinmeyen portta ses yoksa ikinci bağlantıyla HTTP isteği gönderilir.
+   9100-9107'ye gönderilmez (yazıcı, gelen her baytı kâğıda basar). `--no-checks` kapatır.
+3. Her satırda kaynağı sade sözle: cevabından tanındı / yalnız port numarasından tahmin /
+   beklenenden farklı.
+4. `signatures.txt` genişler ve biçimi belgelenir. Tek başına satır eklemek 21 sorununu çözmez;
+   önce 1-3.
+
+**Sınır:** FTP selamını taklit eden bir program yine FTP görünür.
+
+**Bitti sayılır:** yukarıdaki yedi deneme testte ve hiçbiri yanlış "FTP" demiyor.
+
+## Güncelleme: `berzam --update` (yapıldı)
+
+**İstek (13.12.2026):** araç çalıştırılınca git'ten güncellemeleri kendiliğinden çeksin.
+
+**Öneri (değiştirilebilir): her çalıştırmada değil, yalnız `berzam --update` denince.** Kendiliğinden
+çekmenin sakıncaları:
+- `--syn` için araç root ile çalışıyor. Kendiliğinden indirilen kod da root olur; GitHub hesabı ele
+  geçirilirse her kullanıcının makinesi ele geçer.
+- Debian ve Kali paketlerinde programın kendini güncellemesi kabul görmez; güncellemeyi `apt` yapar.
+- Tarayıcı internetsiz ağlarda da kullanılır: her açılışta bekler, ve GitHub kimin ne zaman
+  çalıştırdığını görür.
+- Git'ten gelen kaynaktır: derlemek gerekir (temiz derleme bu makinede 2 dakika sürdü).
+
+**Yapılacak:**
+1. `--update`: `git ls-remote --tags` ile en yeni `vX.Y.Z` etiketine bakar. Yenisi yoksa söyler ve
+   çıkar.
+2. Kurulum `cargo install` ile yapılmışsa (program `~/.cargo/bin` içinde)
+   `cargo install --git https://github.com/DerdliAsiq/berzam --tag vX.Y.Z` çalıştırır. Başka
+   kurulumda dokunmaz, nasıl güncelleneceğini yazar.
+3. Root iken çalışmaz. Yalnız etiketli sürüm kurar, `main` dalının son halini değil.
+4. Normal tarama ağa güncelleme için hiç bağlanmaz. Yeni bağımlılık yok; mesajlar üç dilde.
+
+**Sınır:** etiket imzası doğrulanmıyor, güven GitHub hesabına. `git` ve `cargo` kurulu olmalı.
+
+**Bitti sayılır:** sürüm karşılaştırmasının ve root/paket reddinin testi var (testler ağa çıkmaz);
+eski sürümden `--update` yeni etiketi kuruyor; internet yokken açık mesaj ve çıkış kodu 1.
+
+**Sonuç (13.12.2026):** yazıldı. Kurulum, cargo'nun kurulum klasöründeki `.crates2.json` ile
+tanınıyor. Yerel bir ayna depoyla uçtan uca denendi: 0.6.0 kopyası v0.6.1 etiketini kurdu;
+internetsiz mesaj ve çıkış kodu 1; root iken ret. Yayınlanmış ilk hali v0.7.0 etiketi olacak.
+
+**Kod yazmadan bugün:** `cargo install --git https://github.com/DerdliAsiq/berzam` komutunu yeniden
+çalıştırmak son hali kurar.
+
+**Yine de kendiliğinden istenirse:** varsayılan kapalı bir ayar; root iken ve paket kurulumunda asla;
+yalnız etiketli sürümler; taramayı bekletmez. Önerilmez.
+
 ## DeepSeek ikinci inceleme: analiz (13.12.2026)
 
 **Haklı olduğu yerler:** farkımız açıklama ama Windows hedefte sekiz açık port `?` çıktı; sürümlerin
@@ -435,6 +560,9 @@ Kabul edilene kadar aşağıdaki yol haritası geçerlidir.
 Sıranın gerekçesi: Kali çakışmaya bakıyor, bizim farkımız açıklama. Önce hız açığı kapanır (ilk
 itiraz o olur), sonra yeni başlayanın "peki ne yapayım?" sorusu cevaplanır.
 
+**13.12.2026:** 0.7.0, denetim düzeltmeleri, yeni port açıklamaları ve `--update` oldu; sonraki
+sürüm numaraları birer kaydı.
+
 ### v0.6: hız ve güvenilirlik (yapıldı)
 
 - Eşzamanlılık varsayılanı yükseltilir, açık dosya sınırı izin verilen en yükseğe çıkarılır. Sayı
@@ -447,7 +575,7 @@ itiraz o olur), sonra yeni başlayanın "peki ne yapayım?" sorusu cevaplanır.
 - **Bitti sayılır:** `bench/lab.py` üç senaryoda on portun hepsini bulur; hedef temiz ağda 1 sn,
   güvenlik duvarlı cihazda 25 sn altı, kayıplı ağda 4 sn altı.
 
-### v0.7: "peki ne yapayım?"
+### v0.8: "peki ne yapayım?"
 
 - Her uyarının altında bir eylem satırı, üç dilde ("Redis ayarında parola belirle"). `--explain`
   çıktısına "bu port açıksa ne yapmalı" bölümü.
@@ -457,7 +585,7 @@ itiraz o olur), sonra yeni başlayanın "peki ne yapayım?" sorusu cevaplanır.
 - Renkli çıktı (`NO_COLOR` saygı görür), taramada ilerleme göstergesi.
 - `--list-checks` ve tek kontrolü kapatma (`--skip-check ad`).
 
-### v0.8: daha çok kontrol
+### v0.9: daha çok kontrol
 
 Hepsi yalnız bilgi toplar; parola denemesi ve sömürü yok. Kendiliğinden çalışma kuralı: parola
 göndermeyen ve veri değiştirmeyen kontroller.
@@ -468,7 +596,7 @@ göndermeyen ve veri değiştirmeyen kontroller.
 - SNMP `public` denemesi varsayılan parola denemesi sayılır: yalnız `--script` ile.
 - Betik klasörü (`--script-dir`) ve betiklere TLS bağlantısı.
 
-### v0.9: ağ kapsamı
+### v0.10: ağ kapsamı
 
 - Az sayıda UDP portu: DNS, NTP, SNMP, mDNS, SSDP, NetBIOS (ev cihazlarının çoğu buradan görünür).
 - Cihaz adı (ters DNS, mDNS, NetBIOS) ve üretici adı (Debian'ın `ieee-data` paketi varsa oradan).
@@ -477,7 +605,7 @@ göndermeyen ve veri değiştirmeyen kontroller.
 - Güvenlik duvarı sınaması, varsayılan kapalı ve yalnız `--syn` ile: `--source-port` ve
   `--fragment`. İkisi de yalnız kendi paketlerimizi değiştirir.
 
-### v0.10: Kali hazırlığı
+### v0.11: Kali hazırlığı
 
 - `debian/` klasörü, internetsiz derleme, dolaylı bağımlılıkların ve `rustc` sürümünün Debian'la
   uyumu. man sayfası, kabuk tamamlamaları.

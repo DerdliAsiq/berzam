@@ -8,7 +8,7 @@ cargo clippy --all-targets
 unshare -rn sh -c 'ip link set lo up && cargo test'
 ```
 
-The last command runs the SYN test too, without root. Plain `cargo test` skips it.
+The last command runs the SYN and no-route tests too, without root. Plain `cargo test` skips them.
 
 ## Rules
 

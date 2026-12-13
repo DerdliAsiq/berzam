@@ -8,3 +8,4 @@ pub mod scan;
 pub mod script;
 pub mod syn;
 pub mod tls;
+pub mod update;

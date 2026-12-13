@@ -1,6 +1,6 @@
 [package]
 name = "berzam"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2021"
 description = "Port scanner that explains results in your language (tr, az, en)"
 license = "GPL-3.0-or-later"

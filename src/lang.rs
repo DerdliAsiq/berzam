@@ -4,6 +4,9 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+/// First port of the range systems hand out on demand (IANA).
+const TEMPORARY: u16 = 49152;
+
 pub const CODES: [&str; 3] = ["tr", "az", "en"];
 const FILES: [&str; 3] = [
     include_str!("../lang/tr.txt"),
@@ -53,9 +56,17 @@ impl Lang {
         self.get(key).unwrap_or("?")
     }
 
-    /// Short and detailed explanation of a well-known port.
+    /// Short and detailed explanation of a well-known port, or of the range of
+    /// temporary ports it is in.
     pub fn port(self, port: u16) -> Option<(&'static str, &'static str)> {
-        self.get(&port.to_string())?.split_once('|')
+        self.own(port)
+            .or_else(|| self.get("high_port").filter(|_| port >= TEMPORARY))?
+            .split_once('|')
+    }
+
+    /// The explanation written for this very port.
+    fn own(self, port: u16) -> Option<&'static str> {
+        self.get(&port.to_string())
     }
 }
 
@@ -83,7 +94,7 @@ pub fn identify(port: u16, banner: Option<&str>) -> u16 {
         None => banner.contains(text),
     });
     match found.and_then(|(id, _)| id.parse().ok()) {
-        Some(id) if id == 22 || Lang("en").port(port).is_none() => id,
+        Some(id) if id == 22 || Lang("en").own(port).is_none() => id,
         _ => port,
     }
 }

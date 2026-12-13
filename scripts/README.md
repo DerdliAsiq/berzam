@@ -24,7 +24,8 @@ fn check() {
 ```
 
 The language is [Rhai](https://rhai.rs/book/). A script runs only if its ports are among the
-scanned ones and found open.
+scanned ones and found open. Its name is the file name without `.rhai` (`mysmtp` above), and it is
+shown beside what the script reports. Built-in ones are named with dashes, like `smb-signing`.
 
 ## What a script can do
 
@@ -45,7 +46,8 @@ operations, or when a value grows too large. TLS is not spoken for you.
 ## Run only scripts you trust
 
 The closed environment protects **your computer**. It does not protect the target: a script can
-send any bytes to the port it is for, including ones that change or delete data.
+send any bytes to the port it is for, including ones that change or delete data. The closed
+environment is one layer of defence, not a guarantee.
 
 ## Contributing a check
 

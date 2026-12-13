@@ -2,6 +2,19 @@
 
 Versions are `MAJOR.MINOR.PATCH`. Before 1.0, MINOR adds features and PATCH only fixes bugs.
 
+## 0.7.0 - 2026-12-13
+
+- `--update` installs the newest tagged release over a `cargo install` copy. Only when asked,
+  never as root; a scan never checks for updates.
+- Explanations for 14 more ports: what a Windows machine typically has open (47001 among them),
+  distcc, RMI, Erlang, Elasticsearch and others. A port from 49152 up without its own note is
+  explained as a temporary port.
+- Fixes check warnings lost without a word on large networks, where scripts wait for a free thread.
+- Fixes `fe80::` addresses, and targets this computer has no route to, being shown as silent ports.
+  Both now stop with a message.
+- Fixes a result that could not be written (a full disk) ending with success.
+- Fixes a script sending to a slowly reading target running past its time limit.
+
 ## 0.6.1 - 2026-12-13
 
 - Fixes 0.6.0 missing open ports where packets are dropped, a VPN above all: the connect scan now

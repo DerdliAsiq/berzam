@@ -94,3 +94,17 @@
 27017=mongodb
 32400=plex
 62078=iphone-sync
+464=kpasswd
+593=http-rpc-epmap
+1099=rmiregistry
+2869=icslap
+3269=globalcat-ssl
+3632=distccd
+4369=epmd
+5040=cdpsvc
+5357=wsdapi
+7680=ms-do
+9300=es-transport
+9389=adws
+33060=mysqlx
+47001=winrm-local

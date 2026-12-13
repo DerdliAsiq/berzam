@@ -2,6 +2,7 @@
 
 use berzam::script::{self, Level, Note, Script};
 use berzam::{lang, output, scan};
+use socket2::{Domain, Socket, Type};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
@@ -437,4 +438,61 @@ fn checks_can_be_turned_off() {
     let out = berzam(&["127.0.0.1", "-p", "8008", "--no-checks"]);
     assert!(!String::from_utf8_lossy(&out.stdout).contains("Panel"));
     assert!(asked().starts_with("HEAD"));
+}
+
+#[test]
+fn a_script_waiting_for_a_free_thread_still_reports() {
+    // One thread, so the scripts run one after another, as when a large scan has
+    // more of them than there are threads.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let addr = server(|c| {
+        std::thread::sleep(WAIT * 4);
+        drop(c);
+    });
+    let source = format!(
+        "fn ports() {{ [{}] }} fn check() {{ recv(); info(\"done\") }}",
+        addr.port()
+    );
+    let scripts: &'static [Script] =
+        vec![Script::compile("t", &source, false).expect("script compiles")].leak();
+    runtime.block_on(async {
+        let runs: Vec<_> = (0..4)
+            .map(|_| tokio::spawn(script::run(scripts, addr, WAIT)))
+            .collect();
+        for run in runs {
+            assert_eq!(only(&run.await.unwrap()), "done");
+        }
+    });
+}
+
+#[test]
+fn a_slow_reader_does_not_hold_a_script() {
+    let listener = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    // A tiny buffer read slowly: every write makes a little progress, so only the
+    // script's deadline can end the sending.
+    listener.set_recv_buffer_size(1024).unwrap();
+    listener
+        .bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())
+        .unwrap();
+    listener.listen(1).unwrap();
+    let listener = TcpListener::from(listener);
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut c, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 256];
+        while matches!(c.read(&mut buf), Ok(n) if n > 0) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+    let start = Instant::now();
+    run_on(
+        addr,
+        r#"let s = "xxxxxxxx"; for i in 0..13 { s += s; } loop { send(s); }"#,
+    );
+    let took = start.elapsed();
+    assert!(took < WAIT * 2, "{took:?}");
 }

@@ -778,3 +778,79 @@ async fn a_redirect_or_error_page_does_not_name_the_device() {
         result.found[0].notes
     );
 }
+
+#[test]
+fn every_port_of_a_windows_machine_is_explained() {
+    // The open ports of a real Windows target, and other ones often seen.
+    let windows = [
+        135, 139, 445, 3389, 5985, 47001, 49152, 49153, 49154, 49155, 49171, 49172, 49199,
+    ];
+    let others = [
+        464, 593, 1099, 2869, 3269, 3632, 4369, 5040, 5357, 7680, 9300, 9389, 33060,
+    ];
+    for code in lang::CODES {
+        for port in windows.into_iter().chain(others) {
+            assert!(lang::Lang(code).port(port).is_some(), "{code} {port}");
+        }
+    }
+}
+
+#[test]
+fn a_high_port_is_still_known_by_what_it_says() {
+    let en = lang::Lang("en");
+    assert!(en.port(65535).is_some());
+    // Below the range of temporary ports nothing is guessed.
+    assert!(en.port(40000).is_none());
+    assert_eq!(lang::identify(50000, Some("nginx/1.24")), 80);
+    assert_eq!(lang::identify(50000, None), 50000);
+}
+
+fn run_berzam(args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_berzam"))
+        .args(args)
+        .args(["--lang", "en"])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn link_local_addresses_are_refused_not_called_filtered() {
+    // Without the network card they cannot be reached, so nothing may be claimed.
+    for target in ["fe80::1", "fe80::1%lo"] {
+        let out = run_berzam(&[target, "-p", "22"]);
+        assert_eq!(out.status.code(), Some(2), "{target}");
+        assert!(out.stdout.is_empty(), "{target}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(said.trim(), lang::Lang("en").text("link_local"));
+    }
+}
+
+/// Needs a machine with no route, as under the `unshare` command above.
+#[test]
+fn no_route_is_not_called_a_silent_device() {
+    let probe = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    if probe.connect("192.0.2.1:9").is_ok() {
+        eprintln!("SKIPPED: this machine has a route");
+        return;
+    }
+    let out = run_berzam(&["192.0.2.1", "-p", "22"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(said.trim(), lang::Lang("en").text("no_route"));
+}
+
+#[test]
+fn a_full_disk_is_not_success() {
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_berzam"))
+        .args(["--explain", "22", "--lang", "en"])
+        .stdout(full)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(!out.stderr.is_empty());
+}

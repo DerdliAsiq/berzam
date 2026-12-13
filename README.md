@@ -20,6 +20,19 @@ sudo ./target/release/berzam 192.168.1.1 -p 1-65535 --syn
 
 **Scan only systems you own or have permission to test.**
 
+## Updating
+
+If you installed with `cargo install`, `berzam --update` installs the newest tagged release. It
+needs `git`, `cargo` and an internet connection, and does not run as root. Nothing is checked or
+downloaded unless you ask. Other copies (a package, a build folder) are left alone.
+
+The first line below installs the newest development state; `--update` then follows releases only.
+
+```
+cargo install --git https://github.com/DerdliAsiq/berzam
+berzam --update
+```
+
 ## SYN scan
 
 `--syn` sends half open probes (`--rate` packets per second, default 10000). It needs
@@ -39,6 +52,9 @@ On some open ports Berzam asks one more question and tells you if something is w
 
 They run by default; `--no-checks` turns them off. To write your own, see
 [scripts/README.md](scripts/README.md).
+
+**Run only scripts you trust.** The closed environment is one layer of defence, not a guarantee,
+and it does not protect the target: a script can send any bytes to its port.
 
 ## Certificates
 
@@ -61,9 +77,13 @@ second time. `--concurrency` (2000) is the most connections open at once. The sc
 it opens fewer. On a narrow path, a VPN for one, a full scan takes minutes. Raise `--timeout`
 for a lossy network.
 
-## Limits of version 0.6
+If a port you expect is missing, raise `--timeout`, lower `--concurrency`, or try `--syn` (needs
+root).
+
+## Limits of version 0.7
 
 - No UDP or operating system detection. SYN scan is IPv4 only.
+- IPv6 link-local addresses (`fe80::`) cannot be scanned.
 - After a SYN scan, open ports get one full connection to read the banner.
 - On a very lossy network or a VPN a port can still be missed: raise `--timeout`.
 - TLS older than 1.2 and STARTTLS (ports 25, 587, 143) are not read.
@@ -90,7 +110,8 @@ See `CONTRIBUTING.md` before sending a change.
 
 ## Tests
 
-`cargo test` skips the SYN test without `CAP_NET_RAW`. To run everything without root:
+`cargo test` skips the SYN test without `CAP_NET_RAW`, and the no-route test on a machine with a
+route. To run everything without root:
 
 ```
 unshare -rn sh -c 'ip link set lo up && cargo test --offline'

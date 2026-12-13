@@ -1,8 +1,8 @@
 use berzam::lang::{self, Lang};
-use berzam::{discovery, output, parse, scan, script, tls};
+use berzam::{discovery, output, parse, scan, script, tls, update};
 use clap::Parser;
 use std::io::{ErrorKind, Write};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -22,6 +22,9 @@ struct Args {
     /// Explain one port in detail, without scanning
     #[arg(long, value_name = "PORT", conflicts_with = "target")]
     explain: Option<u16>,
+    /// Install the newest release (only after cargo install, never as root)
+    #[arg(long, conflicts_with_all = ["target", "explain"])]
+    update: bool,
     /// In a network, scan every address, also those that show no sign of life
     #[arg(long)]
     all_hosts: bool,
@@ -79,8 +82,32 @@ fn open_file_limit() -> Option<usize> {
 }
 
 /// Unlike println!, does not panic when the reader (`head`, a closed pager) has gone.
-fn print(text: &str) {
-    let _ = writeln!(std::io::stdout(), "{}", text.trim_end());
+/// Any other failure, such as a full disk, must not look like success.
+fn print(text: &str, lang: Lang) -> ExitCode {
+    let mut out = std::io::stdout().lock();
+    match writeln!(out, "{}", text.trim_end()).and_then(|()| out.flush()) {
+        Err(e) if e.kind() != ErrorKind::BrokenPipe => {
+            eprintln!("{}: {e}", lang.text("write_failed"));
+            ExitCode::FAILURE
+        }
+        _ => ExitCode::SUCCESS,
+    }
+}
+
+/// fe80::/10. Reaching one needs the network card too, which we do not carry along.
+fn is_link_local(ip: &IpAddr) -> bool {
+    matches!(ip, IpAddr::V6(v6) if v6.segments()[0] & 0xffc0 == 0xfe80)
+}
+
+/// Sends nothing: connecting a UDP socket only looks up the route.
+fn no_route(ip: IpAddr) -> bool {
+    let any = match ip {
+        IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+    };
+    UdpSocket::bind((any, 0))
+        .and_then(|socket| socket.connect((ip, 9)))
+        .is_err_and(|e| e.raw_os_error() == Some(libc::ENETUNREACH))
 }
 
 fn warn_if_long(probes: usize, opts: &scan::Options, lang: Lang, ipv4: bool) {
@@ -102,7 +129,11 @@ async fn resolve(target: &str) -> Option<Vec<IpAddr>> {
         .ok()?
         .map(|a| a.ip())
         .collect();
-    let best = found.iter().find(|ip| ip.is_ipv4()).or(found.first())?;
+    let best = found
+        .iter()
+        .find(|ip| ip.is_ipv4())
+        .or_else(|| found.iter().find(|ip| !is_link_local(ip)))
+        .or(found.first())?;
     Some(vec![*best])
 }
 
@@ -118,6 +149,9 @@ async fn main() -> ExitCode {
         ExitCode::from(2)
     };
 
+    if args.update {
+        return update::run(lang);
+    }
     if let Some(port) = args.explain {
         let Some((short, detail)) = lang.port(port) else {
             return fail("unknown_port");
@@ -129,8 +163,7 @@ async fn main() -> ExitCode {
         if tls::PORTS.contains(&port) {
             text = format!("{text}\n{}", lang.text("tls_note"));
         }
-        print(&text);
-        return ExitCode::SUCCESS;
+        return print(&text, lang);
     }
     let Some(target) = &args.target else {
         return fail("usage");
@@ -150,6 +183,13 @@ async fn main() -> ExitCode {
     let Some(ips) = resolve(target).await else {
         return fail("bad_target");
     };
+    // Scanned anyway, both would report every port as silent: a wrong explanation.
+    if ips.iter().any(is_link_local) {
+        return fail("link_local");
+    }
+    if ips.first().is_some_and(|&ip| no_route(ip)) {
+        return fail("no_route");
+    }
 
     let mut scripts = if args.no_checks {
         Vec::new()
@@ -216,15 +256,15 @@ async fn main() -> ExitCode {
         }
     };
     result.skipped_hosts = addresses - ips.len();
-    if args.json {
-        print(&output::json(&result, lang));
+    let report = if args.json {
+        output::json(&result, lang)
     } else {
-        print(&output::table(
+        output::table(
             &result,
             lang,
             addresses > 1,
             args.ports.is_none().then_some(target.as_str()),
-        ));
-    }
-    ExitCode::SUCCESS
+        )
+    };
+    print(&report, lang)
 }

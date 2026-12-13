@@ -14,7 +14,6 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tokio::task::spawn_blocking;
-use tokio::time::timeout_at;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -94,9 +93,13 @@ impl Run {
         Some(stream)
     }
 
-    fn send(&mut self, bytes: &[u8]) {
-        if let Some(stream) = self.stream() {
-            let _ = stream.write_all(bytes);
+    fn send(&mut self, mut bytes: &[u8]) {
+        // Not write_all: a slow reader must not get a fresh wait for every piece.
+        while !bytes.is_empty() {
+            match self.stream().map(|stream| stream.write(bytes)) {
+                Some(Ok(n)) if n > 0 => bytes = &bytes[n..],
+                _ => return,
+            }
         }
     }
 
@@ -265,10 +268,10 @@ pub async fn run(scripts: &'static [Script], addr: SocketAddr, wait: Duration) -
         .map(|s| spawn_blocking(move || execute(s, addr, wait)))
         .collect();
     let mut notes = Vec::new();
-    // A script cannot outlive its own deadline: this only shields the scan from a bug.
-    let backstop = tokio::time::Instant::now() + wait * 2;
+    // No time limit here on purpose. A script's own starts when its thread does, and a
+    // large scan has more scripts than threads: a limit from now would drop findings.
     for task in tasks {
-        if let Ok(Ok(found)) = timeout_at(backstop, task).await {
+        if let Ok(found) = task.await {
             notes.extend(found);
         }
     }
