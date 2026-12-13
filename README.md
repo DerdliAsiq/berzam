@@ -64,7 +64,7 @@ connection is safe.
 
 ## Networks
 
-For more than one address, Berzam first tries a few common ports. An address that neither answers
+For more than one address and more than 11 ports, Berzam first tries a few common ports. An address that neither answers
 nor appears in the local ARP table is skipped, and the number skipped is printed. Outside the local
 network this can miss a device behind a strict firewall: use `--all-hosts`.
 

@@ -108,11 +108,10 @@ try:
         sh(n + "nft flush chain ip t in"); sh(n + "tc qdisc del dev v1 root"); sh("tc qdisc del dev v0 root")
     # Host discovery: the peer drops everything here, so only ARP can show it exists.
     assert sh(n + "nft add rule ip t in ip protocol tcp drop").returncode == 0
-    r = sh(f"{BERZAM} 10.9.0.0/29 -p 22,80 --json")
+    r = sh(f"{BERZAM} 10.9.0.0/29 -p 1-12 --json")
     report = json.loads(r.stdout)
-    hosts = {p["ip"] for p in report["ports"]}
-    print(f"--- cihaz bulma /29: taranan={sorted(hosts)} atlanan={report['skipped_hosts']}")
-    assert TARGET in hosts, "a firewalled neighbour was skipped"
+    print(f"--- cihaz bulma /29: filtreli={report['filtered']} atlanan={report['skipped_hosts']}")
+    assert report["filtered"] == 12, "a firewalled neighbour was skipped"
     assert report["skipped_hosts"] == 4, "empty addresses should be skipped"
 finally:
     peer.kill()

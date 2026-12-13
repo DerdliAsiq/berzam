@@ -20,7 +20,7 @@ struct Args {
     #[arg(long, value_parser = lang::CODES)]
     lang: Option<String>,
     /// Explain one port in detail, without scanning
-    #[arg(long, value_name = "PORT", conflicts_with = "target")]
+    #[arg(long, value_name = "PORT", conflicts_with_all = ["target", "json"])]
     explain: Option<u16>,
     /// Install the newest release (only after cargo install, never as root)
     #[arg(long, conflicts_with_all = ["target", "explain"])]
@@ -156,10 +156,8 @@ async fn main() -> ExitCode {
         let Some((short, detail)) = lang.port(port) else {
             return fail("unknown_port");
         };
-        let mut text = format!(
-            "{port}/tcp  {}\n{short}\n\n{detail}",
-            lang::service(port).unwrap_or("?")
-        );
+        let name = lang::service(port).map_or(String::new(), |name| format!("  {name}"));
+        let mut text = format!("{port}/tcp{name}\n{short}\n\n{detail}");
         if tls::PORTS.contains(&port) {
             text = format!("{text}\n{}", lang.text("tls_note"));
         }
@@ -189,6 +187,10 @@ async fn main() -> ExitCode {
     }
     if ips.first().is_some_and(|&ip| no_route(ip)) {
         return fail("no_route");
+    }
+    // A name stands for an address the user did not see.
+    if !target.contains('/') && target.parse::<IpAddr>().is_err() {
+        eprintln!("{target}: {}", ips[0]);
     }
 
     let mut scripts = if args.no_checks {
@@ -221,7 +223,7 @@ async fn main() -> ExitCode {
     };
     let ipv4 = ips.iter().all(IpAddr::is_ipv4);
     let addresses = ips.len();
-    let ips = if addresses > 1 && !args.all_hosts {
+    let ips = if discovery::worthwhile(addresses, ports.len()) && !args.all_hosts {
         warn_if_long(addresses * discovery::PORTS.len(), &opts, lang, ipv4);
         discovery::find(&ips, &opts, args.syn.then_some(args.rate)).await
     } else {

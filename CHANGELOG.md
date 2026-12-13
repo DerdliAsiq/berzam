@@ -2,6 +2,14 @@
 
 Versions are `MAJOR.MINOR.PATCH`. Before 1.0, MINOR adds features and PATCH only fixes bugs.
 
+## 0.7.1 - 2026-12-13
+
+- A network scan of 11 ports or fewer now asks every address for them: host discovery could skip a
+  device that had only those open.
+- A firewalled network no longer needs memory for every silent port.
+- A host name is followed by the address that was scanned. `--explain` with `--json` is refused
+  instead of ignoring `--json`, and an unnamed port is no longer headed with `?`.
+
 ## 0.7.0 - 2026-12-13
 
 - `--update` installs the newest tagged release over a `cargo install` copy. Only when asked,

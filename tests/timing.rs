@@ -155,3 +155,41 @@ async fn asking_again_does_not_wait_for_slow_greetings() {
     let took = start.elapsed();
     assert!(took < Duration::from_millis(1450), "{took:?}");
 }
+
+/// Six ports answer only when asked again, which is loss. Two more answer later still:
+/// only the sweep over the silent ones, made because of that loss, finds them.
+#[tokio::test(flavor = "multi_thread")]
+async fn silent_ports_are_swept_again_once_loss_is_seen() {
+    let early: Vec<_> = (0..6).map(|_| full_queue()).collect();
+    let late: Vec<_> = (0..2).map(|_| full_queue()).collect();
+    let mut ports: Vec<u16> = early.iter().chain(&late).map(|q| q.2).collect();
+    // Held together so that no number is handed out twice. With these fifty, the
+    // sixty-fourth finished probe is the last of the six, and the loss is counted.
+    let closed: Vec<_> = (0..50)
+        .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
+        .collect();
+    ports.extend(closed.iter().map(|l| l.local_addr().unwrap().port()));
+    drop(closed);
+    let free = |queues: Vec<(Socket, TcpStream, u16)>, after: u64| {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(after));
+            let taken: Vec<_> = queues.iter().map(|q| q.0.accept().unwrap()).collect();
+            (queues, taken)
+        })
+    };
+    let held = [free(early, 150), free(late, 450)];
+    let opts = scan::Options {
+        concurrency: 64,
+        ..opts(900, false)
+    };
+    let result = scan::scan(&[LOCAL], &ports, &opts).await;
+    let open = result
+        .found
+        .iter()
+        .filter(|f| f.state == State::Open)
+        .count();
+    assert_eq!(open, 8, "filtered: {}", result.filtered);
+    for thread in held {
+        drop(thread.join().unwrap());
+    }
+}

@@ -3,7 +3,7 @@
 use crate::scan::{self, Finding, Options, State};
 use crate::syn;
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 
 pub const PORTS: [u16; 11] = [21, 22, 23, 53, 80, 139, 443, 445, 3389, 8080, 62078];
 
@@ -32,6 +32,12 @@ pub fn up(ips: &[IpAddr], answers: &[Finding], arp: &HashSet<Ipv4Addr>) -> Vec<I
         .copied()
         .filter(|ip| answered.contains(ip) || matches!(ip, IpAddr::V4(v4) if arp.contains(v4)))
         .collect()
+}
+
+/// Whether asking who is there first can save anything. With no more ports to scan
+/// than to probe it cannot, and it could lose a host that has only those open.
+pub fn worthwhile(addresses: usize, ports: usize) -> bool {
+    addresses > 1 && ports > PORTS.len()
 }
 
 /// Probes a few common ports and keeps the addresses that show a sign of life.
@@ -69,14 +75,7 @@ fn syn_answers(ips: &[IpAddr], opts: &Options, rate: u32) -> Option<Vec<Finding>
     Some(
         answers
             .into_iter()
-            .map(|(target, state)| Finding {
-                ip: IpAddr::V4(*target.ip()),
-                port: target.port(),
-                state,
-                banner: None,
-                cert: None,
-                notes: Vec::new(),
-            })
+            .map(|(target, state)| Finding::new(SocketAddr::V4(target), state))
             .collect(),
     )
 }

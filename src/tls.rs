@@ -5,11 +5,10 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, Error, SignatureScheme};
-use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpStream;
-use tokio::time::{timeout, timeout_at, Instant};
+use tokio::time::{timeout_at, Instant};
 use tokio_rustls::TlsConnector;
 use x509_parser::prelude::{FromDer, GeneralName, X509Certificate, X509Name};
 
@@ -123,20 +122,9 @@ pub(crate) fn parse(der: &[u8], version: String) -> Option<Cert> {
     })
 }
 
-/// The certificate and, for HTTPS, the server's name. None if there is no handshake.
-pub async fn read(
-    addr: SocketAddr,
-    server_name: Option<&str>,
-    http: bool,
-    wait: Duration,
-) -> Option<(Cert, Option<String>)> {
-    let tcp = timeout(wait, TcpStream::connect(addr)).await.ok()?.ok()?;
-    let (cert, web) = read_on(tcp, server_name, http.then_some(false), wait).await?;
-    Some((cert, web.banner))
-}
-
-/// The same on an open connection. `ask` is for HTTPS: whether to ask for the page
-/// title too. `wait` covers the handshake and the request.
+/// The certificate of an open connection and, for HTTPS, the server's name. None if
+/// there is no handshake. `ask` is for HTTPS: whether to ask for the page title too.
+/// `wait` covers the handshake and the request.
 pub async fn read_on(
     tcp: TcpStream,
     server_name: Option<&str>,

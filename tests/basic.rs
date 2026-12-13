@@ -545,6 +545,19 @@ async fn tls_server_on(
     Some(addr)
 }
 
+/// The certificate and server name of a TLS port, on its own connection.
+async fn read_cert(
+    addr: std::net::SocketAddr,
+    server_name: Option<&str>,
+    http: bool,
+    wait: Duration,
+) -> Option<(tls::Cert, Option<String>)> {
+    let connect = tokio::net::TcpStream::connect(addr);
+    let tcp = tokio::time::timeout(wait, connect).await.ok()?.ok()?;
+    let (cert, web) = tls::read_on(tcp, server_name, http.then_some(false), wait).await?;
+    Some((cert, web.banner))
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn reads_certificates() {
     let now = std::time::SystemTime::now();
@@ -553,7 +566,7 @@ async fn reads_certificates() {
 
     // A little under 12 days left is still "12 days" to a person.
     let soon = tls_server(now + 12 * DAY - hour, false).await;
-    let (cert, banner) = tls::read(soon, Some("router.local"), true, wait)
+    let (cert, banner) = read_cert(soon, Some("router.local"), true, wait)
         .await
         .unwrap();
     // Text from the certificate is cleaned like a banner.
@@ -562,12 +575,12 @@ async fn reads_certificates() {
     assert_eq!(banner.as_deref(), Some("test/1"));
 
     let old = tls_server(now - DAY, false).await;
-    let (cert, banner) = tls::read(old, None, false, wait).await.unwrap();
+    let (cert, banner) = read_cert(old, None, false, wait).await.unwrap();
     assert!(cert.days_left < 0, "{cert:?}");
     assert_eq!(banner, None);
 
     let signed = tls_server(now + 365 * DAY, true).await;
-    let (cert, _) = tls::read(signed, None, false, wait).await.unwrap();
+    let (cert, _) = read_cert(signed, None, false, wait).await.unwrap();
     assert_eq!((cert.self_signed, cert.issuer.as_str()), (false, "Test CA"));
 }
 
@@ -582,9 +595,9 @@ async fn no_certificate_without_a_handshake() {
     });
     let silent = TcpListener::bind("127.0.0.1:0").unwrap();
     let wait = Duration::from_millis(500);
-    assert_eq!(tls::read(plain_addr, None, false, wait).await, None);
+    assert_eq!(read_cert(plain_addr, None, false, wait).await, None);
     assert_eq!(
-        tls::read(silent.local_addr().unwrap(), None, true, wait).await,
+        read_cert(silent.local_addr().unwrap(), None, true, wait).await,
         None
     );
 }
@@ -853,4 +866,37 @@ fn a_full_disk_is_not_success() {
         .unwrap();
     assert!(!out.status.success());
     assert!(!out.stderr.is_empty());
+}
+
+#[test]
+fn discovery_is_skipped_when_it_would_cost_more_than_the_scan() {
+    let probes = discovery::PORTS.len();
+    assert!(!discovery::worthwhile(1, 1000));
+    assert!(!discovery::worthwhile(254, 1));
+    assert!(!discovery::worthwhile(254, probes));
+    assert!(discovery::worthwhile(254, probes + 1));
+}
+
+#[test]
+fn explaining_an_unnamed_port_shows_no_question_mark() {
+    let out = run_berzam(&["--explain", "50000"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(said.lines().next(), Some("50000/tcp"), "{said}");
+}
+
+#[test]
+fn an_option_that_would_be_ignored_is_refused() {
+    let out = run_berzam(&["--explain", "22", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn a_host_name_is_followed_by_the_scanned_address() {
+    let port = closed_port().to_string();
+    let out = run_berzam(&["localhost", "-p", &port]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("localhost: 127.0.0.1"), "{said}");
+    // An address as typed needs no such line.
+    let out = run_berzam(&["127.0.0.1", "-p", &port]);
+    assert!(out.stderr.is_empty());
 }

@@ -30,6 +30,20 @@ pub struct Finding {
     pub notes: Vec<Note>,
 }
 
+impl Finding {
+    /// A port about which only its state is known.
+    pub fn new(addr: SocketAddr, state: State) -> Finding {
+        Finding {
+            ip: addr.ip(),
+            port: addr.port(),
+            state,
+            banner: None,
+            cert: None,
+            notes: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Scan {
     pub found: Vec<Finding>,
@@ -343,14 +357,7 @@ async fn connect(
 
 /// One port. The second value says it stayed silent after a single SYN.
 async fn probe(addr: SocketAddr, opts: Options, clock: Arc<Clock>) -> (Finding, bool) {
-    let mut finding = Finding {
-        ip: addr.ip(),
-        port: addr.port(),
-        state: State::Filtered,
-        banner: None,
-        cert: None,
-        notes: Vec::new(),
-    };
+    let mut finding = Finding::new(addr, State::Filtered);
     let mut hurried = false;
     for _ in 0..50 {
         let start = Instant::now();
@@ -420,14 +427,7 @@ pub async fn scan_syn(
     let mut banners = JoinSet::new();
     for target in targets {
         let state = answers.get(&target).copied().unwrap_or(State::Filtered);
-        let finding = Finding {
-            ip: IpAddr::V4(*target.ip()),
-            port: target.port(),
-            state,
-            banner: None,
-            cert: None,
-            notes: Vec::new(),
-        };
+        let finding = Finding::new(SocketAddr::V4(target), state);
         if state != State::Open {
             result.add(finding, opts.keep_all);
             continue;
@@ -501,7 +501,8 @@ pub async fn scan(ips: &[IpAddr], ports: &[u16], opts: &Options) -> Scan {
             } else if hurried && !second {
                 again.push_back(SocketAddr::new(finding.ip, finding.port));
             } else {
-                silent.push(finding);
+                // Only the address: a firewalled network has millions of these.
+                silent.push(SocketAddr::new(finding.ip, finding.port));
             }
         }
         // Where SYNs were lost, silence proves little: ask the silent ones once
@@ -509,10 +510,10 @@ pub async fn scan(ips: &[IpAddr], ports: &[u16], opts: &Options) -> Scan {
         if !pace.lost || (sweep > 0 && late == 0) || sweep == 3 {
             break;
         }
-        again.extend(silent.drain(..).map(|f| SocketAddr::new(f.ip, f.port)));
+        again.extend(silent.drain(..));
     }
-    for finding in silent {
-        result.add(finding, opts.keep_all);
+    for addr in silent {
+        result.add(Finding::new(addr, State::Filtered), opts.keep_all);
     }
     result.found.sort_by_key(|f| (f.ip, f.port));
     result

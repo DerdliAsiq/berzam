@@ -401,7 +401,33 @@ düzeneğin 1000 paketlik kuyruğu gerçekten taşıyor. Hızlandırmak sonraki 
 yok): banner ve sayfa başlığı (20.000 tur, üç örnek), sertifika (20.000), SYN cevabı (100.000),
 port, CIDR ve ARP girdileri (20.000), hazır kontroller (her biri 100 tur).
 
-## Denetim: bulunan hatalar (13.12.2026; 1-4 yapıldı, kalanı START bekliyor)
+## Eksiklerin tamamı: aşamalar (START: hepsi, sürüyor)
+
+13.12.2026'da "eksik olan her şeyi ekle" istendi. Açık maddelerin hepsi aşağıda, yapılacağı sırayla.
+Her aşama kendi testleriyle biter ve tek başına yayınlanabilir. Ayrıntılar ilgili bölümlerde ve
+`TODO.md` içinde. Sıra ve sürüm numaraları önerimdir, değiştirilebilir.
+
+| Aşama | Sürüm | İçerik | Bitti sayılır |
+|---|---|---|---|
+| 1 | 0.7.1 | Denetimden kalanlar (5-12) | Her hatanın düzeltmesiz başarısız olan testi var |
+| 2 | 0.8 | Servisi cevabından tanımak, "tanındı / tahmin / farklı" etiketi, imzaları genişletmek ve biçimini belgelemek | 21 numaralı porttaki yedi deneme doğru |
+| 3 | 0.8 | "Peki ne yapayım?" satırları, `--my-network`, HTML rapor, `--save`/`--compare`, XML/CSV/grep çıktısı, renk ve ilerleme, `--list-checks`, `--skip-check`, işletim sistemi tahmini | Her uyarının eylem satırı üç dilde; her seçeneğin testi var |
+| 4 | 0.9 | Kontroller 15'e: Telnet, SMBv1, VNC, RDP, MongoDB, Elasticsearch, memcached, Docker, MQTT, eski SSH algoritmaları, HTTP başlıkları; protokol probları; betiklerde TLS, kategoriler, `--script-timeout`, `--script-dir`, `PROVENANCE.md` | 15 kontrol, her biri testli ve üç dilde |
+| 5 | 0.10 | UDP (DNS, NTP, SNMP, mDNS, SSDP, NetBIOS), cihaz ve üretici adı, STARTTLS ve eski TLS, sertifika algoritmaları, IPv6 SYN, `fe80::` desteği, zamanlama şablonları, `--source-port`, `--fragment` | Her biri yalnız yerel sahte servisle testli |
+| 6 | 0.11 | `debian/`, internetsiz derleme, man sayfası, kabuk tamamlamaları, GitHub'da otomatik test, `SECURITY.md`, katkı şablonları, mimari belgesi, TR ve AZ `--help` | `.deb` kurulup çalışıyor |
+
+**İşletim sistemi tahmini** daha önce 1.0 sonrasına bırakılmıştı; öne aldım. Açık portlardan ve cevap
+TTL'inden, kendi kurallarımızla, "Windows'a benziyor" gibi tahmin olduğu belli bir cümle. Nmap'in
+veri dosyası okunmaz.
+
+**Yalnız sen yapabilirsin:** Türkçe ve Azerbaycanca metinlerin ana dil incelemesi, marka araması,
+gerçek kullanıcılardan geri bildirim, kendi cihazlarında deneme, Kali başvurusunu göndermek. 1.0 ve
+başvuru bunlara bağlı.
+
+**Eklenmeyecekler** (değişmedi): sömürü ve parola denemesi, sahte kaynak adres, Nmap betikleriyle
+uyumluluk, Nmap veri dosyaları. Grafik arayüz 1.0 sonrası.
+
+## Denetim: bulunan hatalar (13.12.2026; 1-12 yapıldı)
 
 70 test geçiyor, `clippy` ve `fmt` temiz; aşağıdakileri testler görmüyor. Denemeler ağ ad alanında
 (`unshare -rn`) yapıldı.
@@ -452,6 +478,9 @@ rotası olan makinede atlanır. 3 numara yalnız ilk adrese ve "ağa ulaşılam�
 10. `--explain 50000` başlığında `?` görünüyor: servis adı yoksa yazma.
 11. `--explain` ile `--json` sessizce yok sayılıyor.
 12. Alan adıyla taramada tabloda hangi adresin tarandığı yazmıyor.
+
+**Sonuç, aşama 1 (0.7.1):** 5-12 yapıldı. Bellek aynı ölçümde 1 milyon sessiz portta 328 MB
+yerine 194 MB (254 binde 170 MB). 6 ve 9 için ayrı test yok; 6 ölçümle doğrulandı.
 
 **Bakılmadı:** `bench/lab.py` ve `laptop.py`, gerçek yerel ağ ve VPN, gerçek SMB ve FTP sunucuları,
 Debian paketleriyle derleme, Azerbaycanca ve İngilizce metinlerin tamamı.
