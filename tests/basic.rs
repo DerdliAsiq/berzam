@@ -136,6 +136,7 @@ fn output_explains_in_the_chosen_language() {
         port: 22,
         state: scan::State::Open,
         banner: Some("SSH-2.0-OpenSSH".into()),
+        udp: false,
         http: false,
         cert: None,
         notes: Vec::new(),
@@ -147,6 +148,8 @@ fn output_explains_in_the_chosen_language() {
         skipped_hosts: 0,
         ports: Vec::new(),
         ttl: Default::default(),
+        udp_silent: 0,
+        hosts: Vec::new(),
     };
     let tr = lang::Lang("tr");
     let table = output::table(&result, tr, false, None);
@@ -177,6 +180,8 @@ fn silent_hosts_are_explained() {
         skipped_hosts: 0,
         ports: Vec::new(),
         ttl: Default::default(),
+        udp_silent: 0,
+        hosts: Vec::new(),
     };
     assert!(output::table(&silent, en, false, None).contains(en.text("no_answer")));
 }
@@ -224,6 +229,7 @@ fn output_uses_the_banner_and_suggests_a_full_scan() {
         port: 2200,
         state: scan::State::Open,
         banner: Some("SSH-2.0-OpenSSH".into()),
+        udp: false,
         http: false,
         cert: None,
         notes: Vec::new(),
@@ -235,6 +241,8 @@ fn output_uses_the_banner_and_suggests_a_full_scan() {
         skipped_hosts: 0,
         ports: Vec::new(),
         ttl: Default::default(),
+        udp_silent: 0,
+        hosts: Vec::new(),
     };
     let en = lang::Lang("en");
     let table = output::table(&result, en, false, Some("myhost"));
@@ -277,7 +285,7 @@ async fn syn_scans_local_listeners() {
         scripts: &[],
         titles: false,
     };
-    let result = scan::scan_syn(&[Ipv4Addr::LOCALHOST], &[open, closed], &opts, 1000)
+    let result = scan::scan_syn(&[LOCAL], &[open, closed], &opts, &Default::default())
         .await
         .unwrap();
     assert_eq!((result.closed, result.filtered), (1, 0));
@@ -313,6 +321,7 @@ fn finding(port: u16, state: scan::State, banner: Option<&str>) -> scan::Finding
         port,
         state,
         banner: banner.map(Into::into),
+        udp: false,
         http: false,
         cert: None,
         notes: Vec::new(),
@@ -331,6 +340,8 @@ fn full_scan_hint_only_for_one_host_that_answered() {
         skipped_hosts: 0,
         ports: Vec::new(),
         ttl: Default::default(),
+        udp_silent: 0,
+        hosts: Vec::new(),
     };
     let silent = scan::Scan {
         found: vec![],
@@ -339,6 +350,8 @@ fn full_scan_hint_only_for_one_host_that_answered() {
         skipped_hosts: 0,
         ports: Vec::new(),
         ttl: Default::default(),
+        udp_silent: 0,
+        hosts: Vec::new(),
     };
     assert!(hint(&answered, false));
     assert!(!hint(&silent, false), "silent host");
@@ -359,6 +372,8 @@ fn encrypted_ports_explain_the_missing_banner() {
                 skipped_hosts: 0,
                 ports: Vec::new(),
                 ttl: Default::default(),
+                udp_silent: 0,
+                hosts: Vec::new(),
             },
             en,
             false,
@@ -442,6 +457,8 @@ fn skipped_hosts_are_reported() {
         skipped_hosts: 246,
         ports: Vec::new(),
         ttl: Default::default(),
+        udp_silent: 0,
+        hosts: Vec::new(),
         ..Default::default()
     };
     let table = output::table(&nothing, en, true, None);
@@ -458,6 +475,7 @@ fn skipped_hosts_are_reported() {
 
 fn cert(days_left: i64) -> tls::Cert {
     tls::Cert {
+        weak: false,
         name: "router.local".into(),
         issuer: "router.local".into(),
         self_signed: true,
@@ -471,6 +489,7 @@ fn certificate_is_mentioned_only_when_something_is_wrong() {
     let en = lang::Lang("en");
     let with = |days| scan::Scan {
         found: vec![scan::Finding {
+            udp: false,
             http: false,
             cert: Some(cert(days)),
             ..finding(443, scan::State::Open, None)
@@ -698,7 +717,7 @@ async fn a_syn_scan_reads_certificates() {
         println!("SKIPPED: port 5986 is taken");
         return;
     }
-    let result = scan::scan_syn(&[Ipv4Addr::LOCALHOST], &[5986], &quick(), 1000)
+    let result = scan::scan_syn(&[LOCAL], &[5986], &quick(), &Default::default())
         .await
         .unwrap();
     assert!(result.found[0].cert.is_some());
@@ -849,18 +868,6 @@ fn run_berzam(args: &[&str]) -> std::process::Output {
         .args(["--lang", "en"])
         .output()
         .unwrap()
-}
-
-#[test]
-fn link_local_addresses_are_refused_not_called_filtered() {
-    // Without the network card they cannot be reached, so nothing may be claimed.
-    for target in ["fe80::1", "fe80::1%lo"] {
-        let out = run_berzam(&[target, "-p", "22"]);
-        assert_eq!(out.status.code(), Some(2), "{target}");
-        assert!(out.stdout.is_empty(), "{target}");
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(said.trim(), lang::Lang("en").text("link_local"));
-    }
 }
 
 /// Needs a machine with no route, as under the `unshare` command above.

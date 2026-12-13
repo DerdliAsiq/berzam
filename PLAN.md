@@ -648,6 +648,11 @@ göndermeyen ve veri değiştirmeyen kontroller.
 - Güvenlik duvarı sınaması, varsayılan kapalı ve yalnız `--syn` ile: `--source-port` ve
   `--fragment`. İkisi de yalnız kendi paketlerimizi değiştirir.
 
+**Sonuç (13.12.2026): yapıldı.** `--udp`, `--names`, STARTTLS (110 da), eski TLS betiği, zayıf
+sertifika, IPv6 SYN, `fe80::1%kart`, `--timing`, `--source-port`, `--fragment`. Gerçek araçla
+denenenler: eski TLS yoklaması (`openssl s_server`), DNS ve ad okuma (`dnsmasq`). NTP, SNMP, SSDP,
+NetBIOS ve STARTTLS yalnız kendi sahte sunucularımıza karşı denendi.
+
 ### v0.11: Kali hazırlığı
 
 - `debian/` klasörü, internetsiz derleme, dolaylı bağımlılıkların ve `rustc` sürümünün Debian'la

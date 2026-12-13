@@ -108,3 +108,8 @@
 9389=adws
 33060=mysqlx
 47001=winrm-local
+123=ntp
+137=netbios-ns
+161=snmp
+1900=ssdp
+5353=mdns

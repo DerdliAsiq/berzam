@@ -3,7 +3,7 @@
 use crate::scan::{self, Finding, Options, State};
 use crate::syn;
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 pub const PORTS: [u16; 11] = [21, 22, 23, 53, 80, 139, 443, 445, 3389, 8080, 62078];
 
@@ -41,9 +41,9 @@ pub fn worthwhile(addresses: usize, ports: usize) -> bool {
 }
 
 /// Probes a few common ports and keeps the addresses that show a sign of life.
-/// With `syn_rate` it asks with SYN packets, if that is permitted.
-pub async fn find(ips: &[IpAddr], opts: &Options, syn_rate: Option<u32>) -> Vec<IpAddr> {
-    let answers = match syn_rate.and_then(|rate| syn_answers(ips, opts, rate)) {
+/// With `syn` it asks with SYN packets, if that is permitted.
+pub async fn find(ips: &[IpAddr], opts: &Options, syn: Option<syn::Config>) -> Vec<IpAddr> {
+    let answers = match syn.and_then(|config| syn_answers(ips, opts, &config)) {
         Some(answers) => answers,
         None => {
             let opts = Options {
@@ -60,22 +60,15 @@ pub async fn find(ips: &[IpAddr], opts: &Options, syn_rate: Option<u32>) -> Vec<
     up(ips, &answers, &arp_complete(&arp))
 }
 
-fn syn_answers(ips: &[IpAddr], opts: &Options, rate: u32) -> Option<Vec<Finding>> {
-    let v4: Vec<Ipv4Addr> = ips
-        .iter()
-        .map(|ip| match ip {
-            IpAddr::V4(ip) => Some(*ip),
-            IpAddr::V6(_) => None,
-        })
-        .collect::<Option<_>>()?;
+fn syn_answers(ips: &[IpAddr], opts: &Options, config: &syn::Config) -> Option<Vec<Finding>> {
     let targets = PORTS
         .iter()
-        .flat_map(|&port| v4.iter().map(move |&ip| SocketAddrV4::new(ip, port)));
-    let (answers, _) = syn::run(targets, opts.timeout, rate).ok()?;
+        .flat_map(|&port| ips.iter().map(move |&ip| SocketAddr::new(ip, port)));
+    let (answers, _) = syn::run(targets, opts.timeout, config).ok()?;
     Some(
         answers
             .into_iter()
-            .map(|(target, state)| Finding::new(SocketAddr::V4(target), state))
+            .map(|(target, state)| Finding::new(target, state))
             .collect(),
     )
 }

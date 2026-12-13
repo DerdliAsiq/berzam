@@ -205,6 +205,19 @@ pub fn known_ports() -> Vec<u16> {
     services().keys().copied().collect()
 }
 
+/// What is scanned without `-p`: 1-1024 and the explained TCP ports.
+pub fn default_ports() -> Vec<u16> {
+    // Explained for `--udp`; nobody serves them over TCP.
+    const UDP_ONLY: [u16; 2] = [1900, 5353];
+    let known = known_ports()
+        .into_iter()
+        .filter(|port| !UDP_ONLY.contains(port));
+    let mut ports: Vec<u16> = (1..=1024).chain(known).collect();
+    ports.sort_unstable();
+    ports.dedup();
+    ports
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

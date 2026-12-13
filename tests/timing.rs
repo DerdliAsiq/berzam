@@ -3,7 +3,7 @@ use berzam::scan::{self, State};
 use berzam::syn;
 use socket2::{Domain, Socket, Type};
 use std::io::Write;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -138,8 +138,12 @@ fn a_syn_scan_asks_again_while_asking_again_helps() {
         let y = second.accept().unwrap();
         (first, second, x, y)
     });
-    let targets = [early, late].map(|port| SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
-    let (answers, _) = syn::run(targets.into_iter(), Duration::from_secs(1), 1000).unwrap();
+    let targets = [early, late].map(|port| SocketAddr::new(LOCAL, port));
+    let config = syn::Config {
+        rate: 1000,
+        ..syn::Config::default()
+    };
+    let (answers, _) = syn::run(targets.into_iter(), Duration::from_secs(1), &config).unwrap();
     assert_eq!(answers.len(), 2, "{answers:?}");
     drop(room.join().unwrap());
 }

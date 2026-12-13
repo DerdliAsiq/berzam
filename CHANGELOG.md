@@ -2,6 +2,19 @@
 
 Versions are `MAJOR.MINOR.PATCH`. Before 1.0, MINOR adds features and PATCH only fixes bugs.
 
+## 0.10.0 - 2026-12-13
+
+- `--udp` also asks six UDP services: DNS, NTP, SNMP (version 3 only, no password), mDNS, SSDP
+  and NetBIOS names. Off by default. `--json` has `"protocol": "udp"` and `udp_silent`.
+- `--names` shows each device's name (reverse DNS, mDNS, NetBIOS) and the maker of its network
+  card, if `ieee-data` or `hwdata` is installed. `--json` has `hosts`.
+- Mail ports 25, 587, 143 and 110 are asked to switch to TLS: their certificate is read, and a
+  server that offers no encryption is warned about. A check warns when TLS 1.0 or 1.1 is accepted
+  (17 checks now), and a certificate signed with SHA-1 or MD5, or with a short RSA key, too.
+- `--syn` works over IPv6. Link-local addresses are scanned when the card is given: `fe80::1%eth0`.
+- `--timing slow|normal|fast`; with `--syn`, `--source-port` and `--fragment` to test a firewall.
+- UDP ports 1900 and 5353 have explanations but are not added to the default TCP scan.
+
 ## 0.9.0 - 2026-12-13
 
 - 13 new checks, 16 in all: Telnet, SMB version 1, VNC without a password, Remote Desktop without

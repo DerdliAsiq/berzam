@@ -9,7 +9,7 @@ pub fn os(found: &[&Finding], ttl: Option<u8>) -> Option<&'static str> {
     let open = |port| {
         found
             .iter()
-            .any(|f| f.state == State::Open && f.port == port)
+            .any(|f| f.state == State::Open && !f.udp && f.port == port)
     };
     let says = |text: &str| {
         found.iter().any(|f| {

@@ -1,7 +1,7 @@
 //! Everything that reads bytes from the network or the user, fed with noise. A
 //! panic or an unclean text fails the test. Fixed seeds, so a failure repeats.
 
-use crate::{discovery, lang, parse, scan, script, syn, tls};
+use crate::{discovery, lang, names, parse, scan, script, syn, tls, udp};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::time::Duration;
@@ -154,6 +154,26 @@ fn checks_against_nonsense() {
         for _ in 0..100 {
             for note in script::execute(&script, addr, Duration::from_millis(200)) {
                 printable(&note.text);
+            }
+        }
+    }
+}
+
+#[test]
+fn datagrams() {
+    let sample = [
+        0x42, 0x42, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, b'a', 0, 0, 12, 0, 1, 0, 0, 0, 9, 0, 2,
+        0xc0, 12,
+    ];
+    let mut noise = Noise(9);
+    for _ in 0..100_000 {
+        let spoiled = noise.spoil(&sample);
+        if let Some(name) = names::parse_ptr(&spoiled) {
+            printable(&name);
+        }
+        for (_, kind) in udp::SERVICES {
+            if let Some(banner) = udp::parse(kind, &spoiled).banner {
+                printable(&banner);
             }
         }
     }

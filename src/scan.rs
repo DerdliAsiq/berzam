@@ -5,9 +5,9 @@ use crate::tls;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::io::ErrorKind;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::pin::pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -28,6 +28,8 @@ pub struct Finding {
     pub port: u16,
     pub state: State,
     pub banner: Option<String>,
+    /// A UDP service; false for a TCP port.
+    pub udp: bool,
     /// The banner came in an HTTP reply: a web server, whatever it calls itself.
     pub http: bool,
     pub cert: Option<crate::tls::Cert>,
@@ -42,6 +44,7 @@ impl Finding {
             ip: addr.ip(),
             port: addr.port(),
             state,
+            udp: false,
             banner: None,
             http: false,
             cert: None,
@@ -61,6 +64,27 @@ pub struct Scan {
     pub ports: Vec<u16>,
     /// The time to live of each host's replies; only a SYN scan sees it.
     pub ttl: HashMap<IpAddr, u8>,
+    /// UDP services that stayed silent.
+    pub udp_silent: usize,
+    /// Names and makers, only asked for with `--names`.
+    pub hosts: Vec<crate::names::Host>,
+}
+
+/// The network card of the link-local (fe80::) addresses of this run; 0 if none.
+pub static SCOPE: AtomicU32 = AtomicU32::new(0);
+
+pub fn is_link_local(ip: &IpAddr) -> bool {
+    matches!(ip, IpAddr::V6(v6) if v6.segments()[0] & 0xffc0 == 0xfe80)
+}
+
+/// Where to connect: a link-local address also needs to know the card.
+pub fn socket_addr(ip: IpAddr, port: u16) -> SocketAddr {
+    match ip {
+        IpAddr::V6(v6) if is_link_local(&ip) => {
+            SocketAddrV6::new(v6, port, 0, SCOPE.load(Ordering::Relaxed)).into()
+        }
+        _ => SocketAddr::new(ip, port),
+    }
 }
 
 /// Ports dealt with so far, for the progress line.
@@ -339,12 +363,28 @@ async fn identify(mut stream: TcpStream, finding: &mut Finding, opts: Options) {
         // A silent port may be a web server, which waits to be asked. Not with
         // --no-checks, and within the same --timeout.
         let web = if opts.titles && lang::may_ask_web(port) {
-            let addr = SocketAddr::new(finding.ip, port);
+            let addr = socket_addr(finding.ip, port);
             either(listen, ask_web_later(addr, opts.timeout)).await
         } else {
             listen.await
         };
         heard(finding, web);
+        // Mail servers switch to TLS when asked. A second connection, like a check.
+        if let Some(kind) = tls::mail(port).filter(|_| opts.titles) {
+            let addr = socket_addr(finding.ip, port);
+            let deadline = Instant::now() + opts.timeout;
+            if let Ok(Ok(tcp)) = timeout_at(deadline, TcpStream::connect(addr)).await {
+                match tls::starttls(tcp, kind, opts.sni, opts.timeout).await {
+                    Some(tls::StartTls::Cert(cert)) => finding.cert = Some(cert),
+                    Some(tls::StartTls::NotOffered) => {
+                        finding
+                            .notes
+                            .push(Note::built_in("starttls", Level::Warn, "no_starttls"))
+                    }
+                    None => {}
+                }
+            }
+        }
         return;
     }
     // In TLS the client speaks first: waiting for a greeting would be time lost.
@@ -355,7 +395,7 @@ async fn identify(mut stream: TcpStream, finding: &mut Finding, opts: Options) {
         heard(finding, web);
     } else if let Some(left) = deadline.checked_duration_since(Instant::now()) {
         // Refused at once, so it may not be TLS at all (SSH on 443): ask again, plainly.
-        let addr = SocketAddr::new(finding.ip, port);
+        let addr = socket_addr(finding.ip, port);
         if let Ok(Ok(mut again)) = timeout(left, TcpStream::connect(addr)).await {
             let web = read_banner(&mut again, port, opts.titles, left).await;
             heard(finding, web);
@@ -466,25 +506,25 @@ pub fn worst_case(probes: usize, opts: &Options) -> Duration {
 /// SYN scan to find the open ports, then an ordinary connection to each open one
 /// to read its banner. Fails if raw sockets are not permitted.
 pub async fn scan_syn(
-    ips: &[Ipv4Addr],
+    ips: &[IpAddr],
     ports: &[u16],
     opts: &Options,
-    rate: u32,
+    config: &syn::Config,
 ) -> std::io::Result<Scan> {
     // Ports outside, hosts inside, as in `scan`.
     let targets = ports
         .iter()
-        .flat_map(|&port| ips.iter().map(move |&ip| SocketAddrV4::new(ip, port)));
-    let (answers, ttl) = syn::run(targets.clone(), opts.timeout, rate)?;
+        .flat_map(|&port| ips.iter().map(move |&ip| SocketAddr::new(ip, port)));
+    let (answers, ttl) = syn::run(targets.clone(), opts.timeout, config)?;
 
     let mut result = Scan {
-        ttl: ttl.into_iter().map(|(ip, n)| (IpAddr::V4(ip), n)).collect(),
+        ttl,
         ..Scan::default()
     };
     let mut banners = JoinSet::new();
     for target in targets {
         let state = answers.get(&target).copied().unwrap_or(State::Filtered);
-        let finding = Finding::new(SocketAddr::V4(target), state);
+        let finding = Finding::new(target, state);
         if state != State::Open {
             result.add(finding, opts.keep_all);
             continue;
@@ -496,7 +536,8 @@ pub async fn scan_syn(
         }
         let opts = *opts;
         banners.spawn(async move {
-            let (seen, _) = probe(SocketAddr::V4(target), opts, Arc::default()).await;
+            let addr = socket_addr(target.ip(), target.port());
+            let (seen, _) = probe(addr, opts, Arc::default()).await;
             Finding {
                 banner: seen.banner,
                 http: seen.http,
@@ -520,7 +561,7 @@ pub async fn scan(ips: &[IpAddr], ports: &[u16], opts: &Options) -> Scan {
     // Ports outside, hosts inside, so that one host is not hit with every port at once.
     let mut targets = ports
         .iter()
-        .flat_map(|&port| ips.iter().map(move |&ip| SocketAddr::new(ip, port)));
+        .flat_map(|&port| ips.iter().map(move |&ip| socket_addr(ip, port)));
     // Silent ports to ask again, and those given up on.
     let mut again = VecDeque::new();
     let mut silent = Vec::new();
@@ -558,10 +599,10 @@ pub async fn scan(ips: &[IpAddr], ports: &[u16], opts: &Options) -> Scan {
                 late += usize::from(second);
                 result.add(finding, opts.keep_all);
             } else if hurried && !second {
-                again.push_back(SocketAddr::new(finding.ip, finding.port));
+                again.push_back(socket_addr(finding.ip, finding.port));
             } else {
                 // Only the address: a firewalled network has millions of these.
-                silent.push(SocketAddr::new(finding.ip, finding.port));
+                silent.push(socket_addr(finding.ip, finding.port));
             }
         }
         // Where SYNs were lost, silence proves little: ask the silent ones once

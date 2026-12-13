@@ -1,5 +1,5 @@
 use berzam::lang::{self, Lang};
-use berzam::{discovery, mynet, output, parse, report, scan, script, tls, update};
+use berzam::{discovery, mynet, names, output, parse, report, scan, script, syn, tls, udp, update};
 use clap::Parser;
 use std::io::{ErrorKind, IsTerminal, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
@@ -30,6 +30,12 @@ struct Args {
     /// Install the newest release (only after cargo install, never as root)
     #[arg(long, conflicts_with_all = ["target", "my_network", "explain"])]
     update: bool,
+    /// Also ask the UDP services: DNS, NTP, SNMP, mDNS, SSDP, NetBIOS
+    #[arg(long)]
+    udp: bool,
+    /// Show each device's name and maker (asks your name server too)
+    #[arg(long)]
+    names: bool,
     /// In a network, scan every address, also those that show no sign of life
     #[arg(long)]
     all_hosts: bool,
@@ -57,9 +63,18 @@ struct Args {
     /// Half open (SYN) scan. Needs root or CAP_NET_RAW, else scans normally
     #[arg(long)]
     syn: bool,
-    /// SYN packets per second
-    #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u32).range(1..=1_000_000))]
-    rate: u32,
+    /// SYN packets per second [default: 10000]
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=1_000_000))]
+    rate: Option<u32>,
+    /// Send the SYN probes from this port, to find a firewall that trusts it
+    #[arg(long, value_name = "PORT", requires = "syn", value_parser = clap::value_parser!(u16).range(1..))]
+    source_port: Option<u16>,
+    /// Cut the SYN probes into IP fragments, to test a firewall (IPv4)
+    #[arg(long, requires = "syn")]
+    fragment: bool,
+    /// Speed: slow is gentle on weak devices and lossy paths, fast for a quiet network
+    #[arg(long, default_value = "normal", value_parser = ["slow", "normal", "fast"])]
+    timing: String,
     /// Print JSON
     #[arg(long, group = "format")]
     json: bool,
@@ -82,11 +97,12 @@ struct Args {
     #[arg(long, value_name = "FILE", conflicts_with = "format")]
     compare: Option<PathBuf>,
     /// Longest wait per port, in milliseconds; shorter once the host has answered
-    #[arg(long, default_value_t = 1500, value_parser = clap::value_parser!(u64).range(1..=60_000))]
-    timeout: u64,
-    /// Connections open at the same time
-    #[arg(long, default_value_t = 2000, value_parser = clap::value_parser!(u16).range(1..=10_000))]
-    concurrency: u16,
+    /// [default: 1500]
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=60_000))]
+    timeout: Option<u64>,
+    /// Connections open at the same time [default: 2000]
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..=10_000))]
+    concurrency: Option<u16>,
 }
 
 fn system_lang() -> Lang {
@@ -132,11 +148,6 @@ fn print(text: &str, lang: Lang) -> ExitCode {
     }
 }
 
-/// fe80::/10. Reaching one needs the network card too, which we do not carry along.
-fn is_link_local(ip: &IpAddr) -> bool {
-    matches!(ip, IpAddr::V6(v6) if v6.segments()[0] & 0xffc0 == 0xfe80)
-}
-
 /// Sends nothing: connecting a UDP socket only looks up the route.
 fn no_route(ip: IpAddr) -> bool {
     let any = match ip {
@@ -144,7 +155,7 @@ fn no_route(ip: IpAddr) -> bool {
         IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
     };
     UdpSocket::bind((any, 0))
-        .and_then(|socket| socket.connect((ip, 9)))
+        .and_then(|socket| socket.connect(scan::socket_addr(ip, 9)))
         .is_err_and(|e| e.raw_os_error() == Some(libc::ENETUNREACH))
 }
 
@@ -208,12 +219,26 @@ fn warn_if_long(probes: usize, opts: &scan::Options, lang: Lang, ipv4: bool) {
     }
 }
 
+fn card_index(name: &str) -> Option<u32> {
+    let name = std::ffi::CString::new(name).ok()?;
+    // SAFETY: the pointer is a NUL terminated string that outlives the call.
+    let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
+    (index != 0).then_some(index)
+}
+
 async fn resolve(target: &str) -> Option<Vec<IpAddr>> {
     if target.contains('/') {
         return Some(parse::cidr(target)?.into_iter().map(IpAddr::V4).collect());
     }
     if let Ok(ip) = target.parse() {
         return Some(vec![ip]);
+    }
+    // "fe80::1%eth0": the card a link-local address is on.
+    if let Some((ip, card)) = target.split_once('%') {
+        let ip: IpAddr = ip.parse().ok()?;
+        let index = card.parse().ok().or_else(|| card_index(card))?;
+        scan::SCOPE.store(index, Ordering::Relaxed);
+        return scan::is_link_local(&ip).then(|| vec![ip]);
     }
     let found: Vec<IpAddr> = tokio::net::lookup_host((target, 0))
         .await
@@ -223,7 +248,7 @@ async fn resolve(target: &str) -> Option<Vec<IpAddr>> {
     let best = found
         .iter()
         .find(|ip| ip.is_ipv4())
-        .or_else(|| found.iter().find(|ip| !is_link_local(ip)))
+        .or_else(|| found.iter().find(|ip| !scan::is_link_local(ip)))
         .or(found.first())?;
     Some(vec![*best])
 }
@@ -251,8 +276,13 @@ async fn main() -> ExitCode {
             return fail("unknown_port");
         };
         let name = lang::service(port).map_or(String::new(), |name| format!("  {name}"));
+        // Those only `--udp` asks about; 53 is served over both.
+        let protocol = match udp::SERVICES.iter().any(|&(p, _)| p == port && p != 53) {
+            true => "udp",
+            false => "tcp",
+        };
         let mut text = format!(
-            "{port}/tcp{name}\n{short}\n\n{detail}\n\n{}\n{}",
+            "{port}/{protocol}{name}\n{short}\n\n{detail}\n\n{}\n{}",
             lang.text("todo_label"),
             lang.advice(port)
         );
@@ -279,25 +309,20 @@ async fn main() -> ExitCode {
             Some(ports) => ports,
             None => return fail("bad_ports"),
         },
-        None => {
-            let mut ports: Vec<u16> = (1..=1024).chain(lang::known_ports()).collect();
-            ports.sort_unstable();
-            ports.dedup();
-            ports
-        }
+        None => lang::default_ports(),
     };
     let Some(ips) = resolve(target).await else {
         return fail("bad_target");
     };
     // Scanned anyway, both would report every port as silent: a wrong explanation.
-    if ips.iter().any(is_link_local) {
+    if ips.iter().any(scan::is_link_local) && scan::SCOPE.load(Ordering::Relaxed) == 0 {
         return fail("link_local");
     }
     if ips.first().is_some_and(|&ip| no_route(ip)) {
         return fail("no_route");
     }
     // A name stands for an address the user did not see.
-    if !target.contains('/') && target.parse::<IpAddr>().is_err() {
+    if !target.contains(['/', '%']) && target.parse::<IpAddr>().is_err() {
         eprintln!("{target}: {}", ips[0]);
     }
 
@@ -344,9 +369,15 @@ async fn main() -> ExitCode {
     };
     let machine = args.json || args.csv || args.xml || args.grep;
 
+    let (timeout, concurrency, rate) = parse::timing(&args.timing).expect("clap checked");
+    let syn_config = syn::Config {
+        rate: args.rate.unwrap_or(rate),
+        source_port: args.source_port,
+        fragment: args.fragment,
+    };
     let mut opts = scan::Options {
-        timeout: Duration::from_millis(args.timeout),
-        concurrency: (args.concurrency as usize)
+        timeout: Duration::from_millis(args.timeout.unwrap_or(timeout)),
+        concurrency: (args.concurrency.unwrap_or(concurrency) as usize)
             .min(open_file_limit().map_or(500, |n| n.saturating_sub(64))),
         keep_all: false,
         banners: true,
@@ -354,7 +385,7 @@ async fn main() -> ExitCode {
         titles: !args.no_checks,
         // A name, unlike an address, is something the server can choose a certificate by.
         // shortcut: leaked once per run; the program exits afterwards.
-        sni: (!target.contains('/') && target.parse::<IpAddr>().is_err())
+        sni: (!target.contains(['/', '%']) && target.parse::<IpAddr>().is_err())
             .then(|| &*target.clone().leak()),
     };
     let ipv4 = ips.iter().all(IpAddr::is_ipv4);
@@ -362,7 +393,7 @@ async fn main() -> ExitCode {
     let asked = previous.is_some().then(|| ips.clone());
     let ips = if discovery::worthwhile(addresses, ports.len()) && !args.all_hosts {
         warn_if_long(addresses * discovery::PORTS.len(), &opts, lang, ipv4);
-        discovery::find(&ips, &opts, args.syn.then_some(args.rate)).await
+        discovery::find(&ips, &opts, args.syn.then_some(syn_config)).await
     } else {
         ips
     };
@@ -370,22 +401,15 @@ async fn main() -> ExitCode {
     let done = progress(ips.len() * ports.len(), !machine);
     let mut half_open = None;
     if args.syn {
-        let v4: Option<Vec<Ipv4Addr>> = ips
-            .iter()
-            .map(|ip| match ip {
-                IpAddr::V4(ip) => Some(*ip),
-                IpAddr::V6(_) => None,
-            })
-            .collect();
-        match v4 {
-            None => eprintln!("{}", lang.text("syn_ipv4_only")),
-            Some(v4) => match scan::scan_syn(&v4, &ports, &opts, args.rate).await {
-                Ok(result) => half_open = Some(result),
-                Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-                    eprintln!("{}", lang.text("syn_needs_root"))
-                }
-                Err(e) => eprintln!("{}: {e}", lang.text("syn_failed")),
-            },
+        if args.fragment && !ipv4 {
+            eprintln!("{}", lang.text("fragment_ipv4_only"));
+        }
+        match scan::scan_syn(&ips, &ports, &opts, &syn_config).await {
+            Ok(result) => half_open = Some(result),
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+                eprintln!("{}", lang.text("syn_needs_root"))
+            }
+            Err(e) => eprintln!("{}: {e}", lang.text("syn_failed")),
         }
     }
     let mut result = match half_open {
@@ -396,6 +420,15 @@ async fn main() -> ExitCode {
         }
     };
     done();
+    if args.udp {
+        let udp = udp::scan(&ips, opts.timeout, opts.concurrency).await;
+        result.found.extend(udp.found);
+        result.udp_silent = udp.silent;
+        result.found.sort_by_key(|f| (f.ip, f.udp, f.port));
+    }
+    if args.names {
+        result.hosts = names::find(&ips, opts.timeout).await;
+    }
     result.skipped_hosts = addresses - ips.len();
     result.ports = ports;
     let mut report = if args.json {

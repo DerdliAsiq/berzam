@@ -35,3 +35,13 @@ pub fn cidr(spec: &str) -> Option<Vec<Ipv4Addr>> {
     };
     Some((first..=last).map(Ipv4Addr::from).collect())
 }
+
+/// Longest wait (ms), connections at once and SYN packets per second of a template.
+pub fn timing(name: &str) -> Option<(u64, u16, u32)> {
+    match name {
+        "slow" => Some((4000, 100, 500)),
+        "normal" => Some((1500, 2000, 10_000)),
+        "fast" => Some((750, 4000, 50_000)),
+        _ => None,
+    }
+}

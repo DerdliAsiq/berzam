@@ -1,6 +1,6 @@
 # Berzam
 
-A TCP port scanner that explains what it finds, in Turkish, Azerbaijani or English.
+A port scanner that explains what it finds, in Turkish, Azerbaijani or English.
 
 Açık portları bulur ve ne anlama geldiklerini sade bir dille anlatır.
 Açıq portları tapır və nə demək olduqlarını sadə dillə izah edir.
@@ -13,6 +13,7 @@ cargo build --release
 ./target/release/berzam 192.168.1.0/24 --all-hosts
 ./target/release/berzam 192.168.1.10 --no-checks
 ./target/release/berzam --my-network --html report.html
+./target/release/berzam --my-network --udp --names
 ./target/release/berzam 192.168.1.1 --save last.json --compare last.json
 ./target/release/berzam 192.168.1.10 --script mysmtp.rhai
 sudo ./target/release/berzam 192.168.1.1 -p 1-65535 --syn
@@ -58,10 +59,28 @@ Where a greeting was expected, or the port has no note of its own, a silent port
 web page on a second connection. `--no-checks` turns this off; printer ports are never asked.
 The signatures are in `lang/signatures.txt`, which describes its own format.
 
+## UDP and device names
+
+`--udp` asks DNS (53), NTP (123), NetBIOS (137), SNMP (161), SSDP (1900) and mDNS (5353) one
+question each, in that protocol. A UDP port that stays silent may be filtered or empty, so it is
+not listed, only counted. SNMP is asked for version 3 only: no password such as `public` is tried,
+so devices that speak only the older versions stay silent. In a network, only the hosts found over
+TCP are asked.
+
+`--names` asks your name server, and each device by mDNS and NetBIOS, what the device is called.
+The maker comes from the first half of the hardware address (local network only) and the IEEE list
+of Debian's `ieee-data` or of `hwdata`.
+
+## Testing a firewall
+
+With `--syn` only. `--source-port 53` sends the probes from a port that a careless rule may trust.
+`--fragment` cuts each probe into two IP fragments (IPv4), to see whether a filter or an intrusion
+detector puts them together. Both change only our own packets.
+
 ## SYN scan
 
 `--syn` sends half open probes (`--rate` packets per second, default 10000). It needs
-root or `CAP_NET_RAW`; without it Berzam says so and scans normally. It pays off on
+root or `CAP_NET_RAW`, and works over IPv4 and IPv6; without it Berzam says so and scans normally. It pays off on
 hosts whose firewall drops packets. On a quiet local network the normal scan is faster.
 
 ## Checks
@@ -86,6 +105,7 @@ connects on its own; `--list-checks` names them all.
 | 27017 | MongoDB: is a password asked? |
 | web ports | Does an unencrypted page ask for a password? The front page's title |
 | 443, 8443 | Does the site send the HSTS header? |
+| TLS ports | Is TLS 1.0 or 1.1 still accepted? |
 
 No password is guessed and nothing is changed or written.
 
@@ -98,9 +118,10 @@ and it does not protect the target: a script can send any bytes to its port.
 
 ## Certificates
 
-On open TLS ports (443, 993, 8443 and others) the certificate is read, not verified. The table
-mentions it only if it has expired or expires within 30 days. No warning does not mean the
-connection is safe.
+On open TLS ports (443, 993, 8443 and others) the certificate is read, not verified, and on mail
+ports 25, 587, 143 and 110 after asking for TLS (STARTTLS). The table mentions it only if it has
+expired or expires within 30 days, or is weak: SHA-1 or MD5 signature, RSA under 2048 bits. A mail
+server that offers no encryption is warned about. No warning does not mean the connection is safe.
 
 ## Networks
 
@@ -109,6 +130,9 @@ nor appears in the local ARP table is skipped, and the number skipped is printed
 network this can miss a device behind a strict firewall: use `--all-hosts`.
 
 ## Waiting and speed
+
+`--timing slow` is gentle on weak devices and lossy paths, `--timing fast` is for a quiet network;
+the options below, when given, override it.
 
 `--timeout` (1500 ms) is the longest wait for a port. Once a host has answered, its silent ports
 are waited for less, at least a fifth of `--timeout` and never under 300 ms, and then asked a
@@ -120,13 +144,13 @@ for a lossy network.
 If a port you expect is missing, raise `--timeout`, lower `--concurrency`, or try `--syn` (needs
 root).
 
-## Limits of version 0.9
+## Limits of version 0.10
 
-- No UDP. The operating system is only guessed. SYN scan is IPv4 only.
-- IPv6 link-local addresses (`fe80::`) cannot be scanned.
+- UDP: six services only, asked by `--udp`. The operating system is only guessed.
 - After a SYN scan, open ports get one full connection to read the banner.
 - On a very lossy network or a VPN a port can still be missed: raise `--timeout`.
-- TLS older than 1.2 and STARTTLS (ports 25, 587, 143) are not read.
+- The certificate of a server that speaks only TLS older than 1.2 is not read.
+- `--fragment` is IPv4 only. A link-local address needs its card: `fe80::1%eth0`.
 - `--help` and option errors are in English.
 - The port explanations have not yet been reviewed by native speakers.
 

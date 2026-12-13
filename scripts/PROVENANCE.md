@@ -22,5 +22,6 @@ of Nmap or of any other scanner.
 | `ssh-algorithms` | RFC 4253 |
 | `http-login` | RFC 9110, RFC 7617, HTML |
 | `http-headers` | RFC 6797 |
+| `old-tls` | RFC 4346, RFC 8996 |
 
 A new check adds its row here.

@@ -58,7 +58,7 @@ pub fn csv(scan: &Scan, lang: Lang) -> String {
         out += &row(&[
             &line.f.ip.to_string(),
             &line.f.port.to_string(),
-            "tcp",
+            output::protocol(line.f),
             output::state_key(line.f.state),
             line.service().unwrap_or(""),
             identified(&line),
@@ -97,9 +97,10 @@ pub fn xml(scan: &Scan, lang: Lang) -> String {
     );
     for line in lines(scan, lang) {
         out += &format!(
-            "  <port ip=\"{}\" port=\"{}\" protocol=\"tcp\" state=\"{}\" service=\"{}\" identified=\"{}\">\n",
+            "  <port ip=\"{}\" port=\"{}\" protocol=\"{}\" state=\"{}\" service=\"{}\" identified=\"{}\">\n",
             line.f.ip,
             line.f.port,
+            output::protocol(line.f),
             output::state_key(line.f.state),
             markup(line.service().unwrap_or("")),
             identified(&line),
@@ -125,8 +126,9 @@ pub fn grep(scan: &Scan, lang: Lang) -> String {
     for line in lines(scan, lang) {
         let banner = line.f.banner.as_deref().unwrap_or("");
         out += &format!(
-            "{}\t{}\t{}\t{}\t{}\n",
+            "{}{}\t{}\t{}\t{}\t{}\n",
             SocketAddr::new(line.f.ip, line.f.port),
+            if line.f.udp { "/udp" } else { "" },
             output::state_key(line.f.state),
             line.service().unwrap_or("?"),
             identified(&line),
@@ -178,9 +180,10 @@ pub fn html(scan: &Scan, lang: Lang, target: &str) -> String {
     out += "</tr>\n";
     for line in lines(scan, lang) {
         out += &format!(
-            "<tr><td>{}</td><td>{}/tcp</td><td>{}</td><td>{}</td><td>{}",
+            "<tr><td>{}</td><td>{}/{}</td><td>{}</td><td>{}</td><td>{}",
             line.f.ip,
             line.f.port,
+            output::protocol(line.f),
             markup(lang.text(output::state_key(line.f.state))),
             markup(line.service().unwrap_or("?")),
             markup(line.explanation(lang)),
@@ -220,7 +223,7 @@ pub fn changes(previous: &str, scan: &Scan, ips: &[IpAddr], ports: &[u16]) -> Op
     let before: BTreeSet<(IpAddr, u16)> = previous["ports"]
         .as_array()?
         .iter()
-        .filter(|p| p["state"] == "open")
+        .filter(|p| p["state"] == "open" && p["protocol"] != "udp")
         .filter_map(|p| {
             let ip = p["ip"].as_str()?.parse().ok()?;
             Some((ip, u16::try_from(p["port"].as_u64()?).ok()?))
@@ -230,7 +233,7 @@ pub fn changes(previous: &str, scan: &Scan, ips: &[IpAddr], ports: &[u16]) -> Op
     let now: BTreeSet<(IpAddr, u16)> = scan
         .found
         .iter()
-        .filter(|f| f.state == State::Open)
+        .filter(|f| f.state == State::Open && !f.udp)
         .map(|f| (f.ip, f.port))
         .collect();
     let ips: BTreeSet<&IpAddr> = ips.iter().collect();

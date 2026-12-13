@@ -530,3 +530,24 @@ fn a_folder_of_scripts_and_a_time_limit_for_them() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("broken.rhai"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_server_that_takes_old_tls_is_warned_about() {
+    let answering = |reply: &'static [u8]| {
+        server(move |mut c| {
+            let mut hello = [0u8; 256];
+            let n = c.read(&mut hello).unwrap_or(0);
+            // A ClientHello that offers TLS 1.1 at most, as long as it says.
+            if n == 87 && hello[0] == 22 && hello[5] == 1 && hello[9..11] == [3, 2] {
+                let _ = c.write_all(reply);
+            }
+        })
+    };
+    let old = answering(&[22, 3, 2, 0, 4, 2, 0, 0, 38, 3, 2]);
+    assert_eq!(said("old-tls", old), [(Level::Warn, "old_tls".to_string())]);
+    let new = answering(&[22, 3, 3, 0, 4, 2, 0, 0, 38, 3, 3]);
+    assert_eq!(said("old-tls", new), []);
+    // An alert: protocol version not supported.
+    let refused = answering(&[21, 3, 2, 0, 2, 2, 70]);
+    assert_eq!(said("old-tls", refused), []);
+}

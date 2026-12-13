@@ -22,8 +22,8 @@ fn warning(key: &str, lang: Lang) -> Warning {
 }
 
 /// What a beginner should hear about a certificate, if anything.
-fn cert_problem(cert: &Cert, lang: Lang) -> Option<Warning> {
-    match cert.days_left {
+fn cert_problems(cert: &Cert, lang: Lang) -> Vec<Warning> {
+    let time = match cert.days_left {
         ..0 => Some(warning("cert_expired", lang)),
         0..=30 => {
             let mut said = warning("cert_expiring", lang);
@@ -31,7 +31,9 @@ fn cert_problem(cert: &Cert, lang: Lang) -> Option<Warning> {
             Some(said)
         }
         _ => None,
-    }
+    };
+    let weak = cert.weak.then(|| warning("cert_weak", lang));
+    time.into_iter().chain(weak).collect()
 }
 
 /// A finding as the user reads it. Our scripts give keys; a user's script gives text.
@@ -57,14 +59,14 @@ pub(crate) fn line(f: &Finding, lang: Lang) -> Line<'_> {
     let probed = f.notes.iter().find(|n| n.level == Level::Service);
     let found = match probed.and_then(|n| n.text.parse().ok()) {
         Some(id) => lang::probed(f.port, id),
+        // A UDP service is only listed when it has answered its own protocol.
+        None if f.udp => lang::probed(f.port, f.port),
         None => lang::recognise(f.port, f.banner.as_deref(), f.http),
     };
     let mut warnings: Vec<Warning> = f
         .cert
         .as_ref()
-        .and_then(|c| cert_problem(c, lang))
-        .into_iter()
-        .collect();
+        .map_or_else(Vec::new, |c| cert_problems(c, lang));
     if found.source == Source::Different {
         let usual = lang::service(f.port).unwrap_or("?");
         let mut said = warning("port_mismatch", lang);
@@ -92,6 +94,13 @@ pub(crate) fn line(f: &Finding, lang: Lang) -> Line<'_> {
         found,
         warnings,
         asides,
+    }
+}
+
+pub(crate) fn protocol(f: &Finding) -> &'static str {
+    match f.udp {
+        true => "udp",
+        false => "tcp",
     }
 }
 
@@ -147,7 +156,11 @@ pub(crate) fn state_key(state: State) -> &'static str {
 pub(crate) fn guesses(scan: &Scan, lang: Lang) -> Vec<(IpAddr, &'static str)> {
     let mut hosts: Vec<(IpAddr, Vec<&Finding>)> = Vec::new();
     // `found` is sorted by address.
-    for f in scan.found.iter().filter(|f| f.state == State::Open) {
+    for f in scan
+        .found
+        .iter()
+        .filter(|f| f.state == State::Open && !f.udp)
+    {
         match hosts.last_mut() {
             Some((ip, ports)) if *ip == f.ip => ports.push(f),
             _ => hosts.push((f.ip, vec![f])),
@@ -183,7 +196,7 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
         let mut hosts = vec![lang.text("col_host").to_string()];
         for line in &lines {
             rows.push([
-                format!("{}/tcp", line.f.port),
+                format!("{}/{}", line.f.port, protocol(line.f)),
                 lang.text(state_key(line.f.state)).to_string(),
                 line.service().unwrap_or("?").to_string(),
                 line.source()
@@ -226,6 +239,14 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
         }
         out.push('\n');
     }
+    for host in &scan.hosts {
+        let said: Vec<&str> = [&host.name, &host.vendor]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        out += &format!("{}: {}\n", host.ip, said.join(", "));
+    }
     for (ip, guess) in guesses(scan, lang) {
         if show_host {
             out += &format!("{ip}: ");
@@ -247,6 +268,11 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
         lang.text("filtered"),
         scan.filtered
     );
+    if scan.udp_silent > 0 {
+        let silent = lang.text("udp_silent");
+        out += &silent.replace("{n}", &scan.udp_silent.to_string());
+        out.push('\n');
+    }
     if scan.skipped_hosts > 0 {
         let skipped = lang.text("skipped");
         out += &skipped.replace("{n}", &scan.skipped_hosts.to_string());
@@ -290,11 +316,14 @@ pub fn paint(table: &str, lang: Lang) -> String {
         if line.starts_with("         ! ") {
             return format!("\u{1b}[33m{line}\u{1b}[0m");
         }
-        // The state is the word after the first "/tcp" and its padding.
-        let state = line.find("/tcp ").and_then(|at| {
-            let rest = line[at + 4..].trim_start_matches(' ');
-            rest.starts_with(open).then(|| line.len() - rest.len())
-        });
+        // The state is the word after the first "/tcp" or "/udp" and its padding.
+        let state = line
+            .find("/tcp ")
+            .or_else(|| line.find("/udp "))
+            .and_then(|at| {
+                let rest = line[at + 4..].trim_start_matches(' ');
+                rest.starts_with(open).then(|| line.len() - rest.len())
+            });
         match state {
             Some(at) => format!(
                 "{}\u{1b}[32m{open}\u{1b}[0m{}",
@@ -383,7 +412,7 @@ pub fn json(scan: &Scan, lang: Lang) -> String {
             json!({
                 "ip": f.ip.to_string(),
                 "port": f.port,
-                "protocol": "tcp",
+                "protocol": protocol(f),
                 "state": state_key(f.state),
                 "service": line.service(),
                 "identified": line.source().map(|source| match source {
@@ -398,6 +427,7 @@ pub fn json(scan: &Scan, lang: Lang) -> String {
                     "self_signed": c.self_signed,
                     "expires_in_days": c.days_left,
                     "tls": c.version,
+                    "weak": c.weak,
                 })),
                 "product": f.banner.as_deref().and_then(product).map(|p| p.0),
                 "version": f.banner.as_deref().and_then(product).map(|p| p.1),
@@ -434,6 +464,12 @@ pub fn json(scan: &Scan, lang: Lang) -> String {
         "skipped_hosts": scan.skipped_hosts,
         "ports_scanned": ranges(&scan.ports),
         "os_guesses": guesses,
+        "udp_silent": scan.udp_silent,
+        "hosts": scan.hosts.iter().map(|h| json!({
+            "ip": h.ip.to_string(),
+            "name": h.name,
+            "vendor": h.vendor,
+        })).collect::<Vec<_>>(),
     });
     serde_json::to_string_pretty(&report).expect("plain JSON values")
 }

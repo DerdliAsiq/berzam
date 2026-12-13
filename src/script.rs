@@ -39,6 +39,18 @@ pub struct Note {
     pub text: String,
 }
 
+impl Note {
+    /// A finding of Berzam's own, as a translation key.
+    pub fn built_in(script: &str, level: Level, key: &str) -> Note {
+        Note {
+            script: script.to_string(),
+            builtin: true,
+            level,
+            text: key.to_string(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Script {
     name: String,
@@ -420,6 +432,7 @@ pub fn builtins() -> Vec<Script> {
         builtin!("ssh-algorithms"),
         builtin!("http-login"),
         builtin!("http-headers"),
+        builtin!("old-tls"),
     ]
     .map(|(name, source)| Script::compile(name, source, true).expect("our scripts compile"))
     .into()
