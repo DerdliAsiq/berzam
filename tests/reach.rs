@@ -42,7 +42,10 @@ fn a_syn_scan_works_over_ipv6() {
         return;
     }
     let ip = IpAddr::V6(Ipv6Addr::LOCALHOST);
-    let listener = TcpListener::bind((ip, 0)).unwrap();
+    let Ok(listener) = TcpListener::bind((ip, 0)) else {
+        eprintln!("SKIPPED: no IPv6 on loopback");
+        return;
+    };
     let ports = [listener.local_addr().unwrap().port(), closed_port(ip)];
     assert_eq!(
         syn_states(ip, &ports, &syn::Config::default()),

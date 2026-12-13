@@ -1,0 +1,140 @@
+.TH BERZAM 1 "2026-12-13" "berzam 0.11.0" "User Commands"
+.SH NAME
+berzam \- port scanner that explains what it finds
+.SH SYNOPSIS
+.B berzam
+.RI [ options ]
+.RI [ target ]
+.SH DESCRIPTION
+.B berzam
+finds open TCP ports and says, in Turkish, Azerbaijani or English, what each one
+is, what is wrong with it and what to do about it.
+.PP
+.I target
+is an IP address, a host name or a network such as 192.168.1.0/24.
+A link-local address needs its network card: fe80::1%eth0.
+.PP
+Scan only systems you own or have permission to test.
+.SH OPTIONS
+.SS What to scan
+.TP
+.B \-\-my\-network
+Scan the local network this machine is on.
+.TP
+.BR \-p ", " \-\-ports " " \fIlist\fR
+Ports, for example 22,80,1000\-2000. Default: 1\-1024 and the well\-known services.
+.TP
+.B \-\-all\-hosts
+In a network, scan every address, also those that show no sign of life.
+.TP
+.B \-\-udp
+Also ask the UDP services DNS, NTP, SNMP, mDNS, SSDP and NetBIOS.
+.TP
+.B \-\-names
+Show each device's name and maker. Asks the system's name server too.
+.SS Checks
+.TP
+.B \-\-no\-checks
+No built\-in checks and no web page titles.
+.TP
+.BI \-\-only\-check " name"
+Run only these built\-in checks: a name, a category or "smb*". Repeatable.
+.TP
+.BI \-\-skip\-check " name"
+Turn built\-in checks off, named the same way. Repeatable.
+.TP
+.B \-\-list\-checks
+List the built\-in checks.
+.TP
+.BI \-\-script " file"
+Also run your own check script. Repeatable. Run only scripts you trust: a script
+can send any bytes to the port it is for.
+.TP
+.BI \-\-script\-dir " dir"
+Also run every check script in a folder. Repeatable.
+.TP
+.BI \-\-script\-timeout " ms"
+Longest time a check script may take. Default: the value of \fB\-\-timeout\fR.
+.SS Speed and method
+.TP
+.BI \-\-timing " slow|normal|fast"
+slow is gentle on weak devices and lossy paths, fast is for a quiet network.
+Default: normal. The next three options override it.
+.TP
+.BI \-\-timeout " ms"
+Longest wait per port; shorter once the host has answered. Default: 1500.
+.TP
+.BI \-\-concurrency " n"
+Connections open at the same time. Default: 2000.
+.TP
+.BI \-\-rate " n"
+SYN packets per second. Default: 10000.
+.TP
+.B \-\-syn
+Half open (SYN) scan. Needs root or CAP_NET_RAW, else scans normally.
+.TP
+.BI \-\-source\-port " port"
+With \fB\-\-syn\fR: send the probes from this port, to find a firewall that
+trusts it.
+.TP
+.B \-\-fragment
+With \fB\-\-syn\fR: cut the probes into IP fragments, to test a firewall (IPv4).
+.SS Output
+.TP
+.BI \-\-lang " tr|az|en"
+Output language. Default: the system's.
+.TP
+.BI \-\-explain " port"
+Explain one port in detail, without scanning.
+.TP
+.B \-\-json
+Print JSON.
+.TP
+.B \-\-csv
+Print CSV, for a spreadsheet.
+.TP
+.B \-\-xml
+Print XML.
+.TP
+.B \-\-grep
+Print one tab separated line per port.
+.TP
+.BI \-\-html " file"
+Also write the report as one HTML page.
+.TP
+.BI \-\-save " file"
+Also save the scan, to compare a later one with.
+.TP
+.BI \-\-compare " file"
+Say what opened and closed since a saved scan.
+.SS Other
+.TP
+.B \-\-update
+Install the newest release. Only for copies installed with
+.BR "cargo install" ;
+never as root. A packaged copy is updated by the package manager.
+.TP
+.BR \-h ", " \-\-help
+Show the options, in the chosen language.
+.TP
+.BR \-V ", " \-\-version
+Show the version.
+.SH EXIT STATUS
+0 after a scan, 2 when the command line or the target is wrong.
+.SH EXAMPLES
+.nf
+berzam 192.168.1.1
+berzam \-\-my\-network \-\-udp \-\-names
+berzam \-\-explain 3389 \-\-lang tr
+sudo berzam 192.168.1.1 \-p 1\-65535 \-\-syn
+.fi
+.SH ENVIRONMENT
+.TP
+.B LC_ALL, LC_MESSAGES, LANG
+Choose the output language.
+.TP
+.B NO_COLOR
+No colour.
+.SH BUGS
+.UR https://github.com/DerdliAsiq/berzam/issues
+.UE

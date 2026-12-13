@@ -401,7 +401,7 @@ düzeneğin 1000 paketlik kuyruğu gerçekten taşıyor. Hızlandırmak sonraki 
 yok): banner ve sayfa başlığı (20.000 tur, üç örnek), sertifika (20.000), SYN cevabı (100.000),
 port, CIDR ve ARP girdileri (20.000), hazır kontroller (her biri 100 tur).
 
-## Eksiklerin tamamı: aşamalar (START: hepsi, sürüyor)
+## Eksiklerin tamamı: aşamalar (START: hepsi; yazıldı, 6. aşamanın `.deb` denemesi kaldı)
 
 13.12.2026'da "eksik olan her şeyi ekle" istendi. Açık maddelerin hepsi aşağıda, yapılacağı sırayla.
 Her aşama kendi testleriyle biter ve tek başına yayınlanabilir. Ayrıntılar ilgili bölümlerde ve
@@ -659,6 +659,13 @@ NetBIOS ve STARTTLS yalnız kendi sahte sunucularımıza karşı denendi.
   uyumu. man sayfası, kabuk tamamlamaları.
 - GitHub'da otomatik test, lisans denetimi, `SECURITY.md`.
 - `--help` ve hata metinlerinin Türkçe ve Azerbaycancası.
+
+**Sonuç (13.12.2026): yazıldı, `.deb` henüz derlenip kurulmadı.** `debian/`, man sayfası, bash/zsh/
+fish tamamlamaları, TR/AZ `--help`, GitHub testi, `SECURITY.md`, katkı şablonları, mimari belgesi.
+Denenen: `vendor` klasörüyle ağsız derleme; bağımlılık lisansları GPL-3 ile uyumlu; 25 Debian
+özellik paketi adı sid'de var (sources.debian.org). Bu makinede `dpkg` yok: `.deb` derlemesi,
+`lintian` ve GitHub testi ancak push'tan sonra görülür. En az `rustc` 1.88 gerekiyor (kilitli `time` crate'i; Debian trixie'deki
+1.85 yetmez, forky ve sid yeter). 1.88 ile derleme denenmedi. Komut satırı hata metinleri İngilizce kaldı (`clap`'inkiler).
 
 ### 1.0 ve başvuru
 

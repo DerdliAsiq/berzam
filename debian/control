@@ -1,0 +1,53 @@
+Source: berzam
+Section: net
+Priority: optional
+Maintainer: DerdliAsiq <DerdliAsiq@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13),
+ dh-cargo,
+ cargo:native,
+ rustc:native (>= 1.88),
+ libstd-rust-dev,
+ librust-clap-4+derive-dev,
+ librust-libc-0.2-dev,
+ librust-rcgen-0.14+crypto-dev,
+ librust-rcgen-0.14+pem-dev,
+ librust-rcgen-0.14+ring-dev,
+ librust-rhai-1+no-closure-dev,
+ librust-rhai-1+no-custom-syntax-dev,
+ librust-rhai-1+no-float-dev,
+ librust-rhai-1+no-module-dev,
+ librust-rhai-1+no-time-dev,
+ librust-rhai-1+std-dev,
+ librust-rhai-1+sync-dev,
+ librust-rustls-0.23+ring-dev,
+ librust-rustls-0.23+std-dev,
+ librust-rustls-0.23+tls12-dev,
+ librust-serde-json-1-dev,
+ librust-socket2-0.6+all-dev,
+ librust-tokio-1+io-util-dev,
+ librust-tokio-1+macros-dev,
+ librust-tokio-1+net-dev,
+ librust-tokio-1+rt-multi-thread-dev,
+ librust-tokio-1+sync-dev,
+ librust-tokio-1+time-dev,
+ librust-tokio-rustls-0.26+ring-dev,
+ librust-x509-parser-0.18-dev,
+Standards-Version: 4.7.2
+Homepage: https://github.com/DerdliAsiq/berzam
+Vcs-Git: https://github.com/DerdliAsiq/berzam.git
+Vcs-Browser: https://github.com/DerdliAsiq/berzam
+Rules-Requires-Root: no
+
+Package: berzam
+Architecture: linux-any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Recommends: ieee-data
+Built-Using: ${cargo:Built-Using}
+Static-Built-Using: ${cargo:Static-Built-Using}
+Description: port scanner that explains what it finds
+ Berzam finds open ports and says in plain words, in Turkish, Azerbaijani or
+ English, what each one is, what is wrong with it and what to do about it.
+ .
+ It recognises services from their replies, runs a small set of checks that
+ only gather information, reads TLS certificates, asks a few UDP services and
+ writes reports in several formats.

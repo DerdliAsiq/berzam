@@ -924,6 +924,13 @@ fn an_option_that_would_be_ignored_is_refused() {
 
 #[test]
 fn a_host_name_is_followed_by_the_scanned_address() {
+    use std::net::ToSocketAddrs;
+    // A build machine may have no such name.
+    let known = ("localhost", 0).to_socket_addrs();
+    if !known.is_ok_and(|mut all| all.any(|a| a.ip() == std::net::Ipv4Addr::LOCALHOST)) {
+        eprintln!("SKIPPED: localhost does not name 127.0.0.1");
+        return;
+    }
     let port = closed_port().to_string();
     let out = run_berzam(&["localhost", "-p", &port]);
     let said = String::from_utf8_lossy(&out.stderr);

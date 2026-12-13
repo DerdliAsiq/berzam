@@ -1,0 +1,4 @@
+#!/usr/bin/make -f
+# Builds with the crates Debian packages, without the network (dh-cargo).
+%:
+	dh $@ --buildsystem cargo

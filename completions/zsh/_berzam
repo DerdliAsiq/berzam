@@ -1,0 +1,35 @@
+#compdef berzam
+
+_arguments -s \
+    '--my-network[scan the local network this machine is on]' \
+    '(-p --ports)'{-p+,--ports=}'[ports, e.g. 22,80,1000-2000]:ports:' \
+    '--lang=[output language]:language:(tr az en)' \
+    '--explain=[explain one port without scanning]:port:' \
+    '--update[install the newest release]' \
+    '--udp[also ask the UDP services]' \
+    '--names[show each device'\''s name and maker]' \
+    '--all-hosts[scan every address of a network]' \
+    '*--script=[also run your own check script]:script:_files' \
+    '--no-checks[no built-in checks]' \
+    '*--only-check=[run only these built-in checks]:check:' \
+    '*--skip-check=[turn built-in checks off]:check:' \
+    '*--script-dir=[run every check script in a folder]:folder:_directories' \
+    '--script-timeout=[longest time a check script may take]:milliseconds:' \
+    '--list-checks[list the built-in checks]' \
+    '--syn[half open scan, needs root]' \
+    '--rate=[SYN packets per second]:packets:' \
+    '--source-port=[send SYN probes from this port]:port:' \
+    '--fragment[cut SYN probes into IP fragments]' \
+    '--timing=[speed]:timing:(slow normal fast)' \
+    '--json[print JSON]' \
+    '--csv[print CSV]' \
+    '--xml[print XML]' \
+    '--grep[one tab separated line per port]' \
+    '--html=[write an HTML report]:file:_files' \
+    '--save=[save the scan]:file:_files' \
+    '--compare=[compare with a saved scan]:file:_files' \
+    '--timeout=[longest wait per port]:milliseconds:' \
+    '--concurrency=[connections open at once]:connections:' \
+    '(- *)'{-h,--help}'[show help]' \
+    '(- *)'{-V,--version}'[show the version]' \
+    '1:target:_hosts'

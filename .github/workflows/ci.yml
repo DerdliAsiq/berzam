@@ -1,0 +1,48 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      # Again in a network of its own, as root: the SYN, no-route, link-local and
+      # fragment tests skip themselves otherwise.
+      - run: sudo -E env "PATH=$PATH" unshare -n sh -c 'ip link set lo up && cargo test --locked --offline'
+      - name: Licences of everything that is linked in go with GPL-3
+        run: |
+          cargo metadata --format-version 1 --locked | python3 -c '
+          import json, sys
+          fine = ("MIT", "Apache-2.0", "ISC", "BSD-", "CC0-1.0", "MPL-2.0", "GPL-3.0", "Unlicense", "Zlib", "Unicode-")
+          odd = sorted(p["name"] + ": " + str(p["license"]) for p in json.load(sys.stdin)["packages"]
+                       if not any(word in str(p["license"]) for word in fine))
+          sys.exit("\n".join(odd) if odd else 0)'
+
+  # The package as Debian would build it: with packaged crates only, no crates.io.
+  deb:
+    runs-on: ubuntu-latest
+    container: debian:sid
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates build-essential lintian
+      - uses: actions/checkout@v4
+      - run: apt-get build-dep -y --no-install-recommends ./
+      - run: dpkg-buildpackage -us -uc -b
+      - run: apt-get install -y ../berzam_*.deb
+      - run: |
+          berzam --version
+          berzam --explain 22 --lang tr
+          berzam 127.0.0.1 -p 22
+          test -x /usr/bin/berzam
+          dpkg -L berzam | grep -q 'man1/berzam.1'
+          ! dpkg -L berzam | grep -q 'crates'
+      - run: lintian ../berzam_*.changes

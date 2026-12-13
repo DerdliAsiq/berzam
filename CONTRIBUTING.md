@@ -1,5 +1,8 @@
 # Contributing
 
+How the code is put together: `docs/ARCHITECTURE.md`. Behaviour here: `CODE_OF_CONDUCT.md`.
+Security problems: `SECURITY.md`.
+
 ## Before a pull request
 
 ```

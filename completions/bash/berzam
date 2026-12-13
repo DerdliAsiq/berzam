@@ -1,0 +1,18 @@
+# bash completion for berzam
+_berzam() {
+    local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]}
+    case $prev in
+        --lang) COMPREPLY=($(compgen -W "tr az en" -- "$cur")); return ;;
+        --timing) COMPREPLY=($(compgen -W "slow normal fast" -- "$cur")); return ;;
+        --script|--html|--save|--compare) COMPREPLY=($(compgen -f -- "$cur")); return ;;
+        --script-dir) COMPREPLY=($(compgen -d -- "$cur")); return ;;
+        -p|--ports|--explain|--rate|--timeout|--concurrency|--source-port|--script-timeout|--only-check|--skip-check) return ;;
+    esac
+    if [[ $cur == -* ]]; then
+        COMPREPLY=($(compgen -W "--my-network --ports --lang --explain --update --udp --names --all-hosts
+            --script --no-checks --only-check --skip-check --script-dir --script-timeout --list-checks
+            --syn --rate --source-port --fragment --timing --json --csv --xml --grep --html --save
+            --compare --timeout --concurrency --help --version" -- "$cur"))
+    fi
+}
+complete -F _berzam berzam

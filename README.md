@@ -19,7 +19,7 @@ cargo build --release
 sudo ./target/release/berzam 192.168.1.1 -p 1-65535 --syn
 ```
 
-`berzam --help` lists all options.
+`berzam --help` lists all options, in your language.
 
 **Scan only systems you own or have permission to test.**
 
@@ -35,6 +35,12 @@ The first line below installs the newest development state; `--update` then foll
 cargo install --git https://github.com/DerdliAsiq/berzam
 berzam --update
 ```
+
+## Debian package
+
+`dpkg-buildpackage -us -uc -b` builds a package from packaged crates only, after
+`apt-get build-dep ./`. It installs the man page (`man berzam`) and shell completions. From source
+without a network: `cargo vendor` once, then `cargo build --frozen` with the printed settings.
 
 ## Reports
 
@@ -144,14 +150,19 @@ for a lossy network.
 If a port you expect is missing, raise `--timeout`, lower `--concurrency`, or try `--syn` (needs
 root).
 
-## Limits of version 0.10
+## Not an Nmap replacement
+
+Check scripts are written in Rhai and are not compatible with Nmap's NSE, on purpose: Berzam
+explains a few things well instead of covering everything.
+
+## Limits of version 0.11
 
 - UDP: six services only, asked by `--udp`. The operating system is only guessed.
 - After a SYN scan, open ports get one full connection to read the banner.
 - On a very lossy network or a VPN a port can still be missed: raise `--timeout`.
 - The certificate of a server that speaks only TLS older than 1.2 is not read.
 - `--fragment` is IPv4 only. A link-local address needs its card: `fe80::1%eth0`.
-- `--help` and option errors are in English.
+- Messages about a wrong command line are in English, and so is the man page.
 - The port explanations have not yet been reviewed by native speakers.
 
 ## Çeviri incelemesine yardım edin
@@ -170,7 +181,7 @@ səhv, qorxuducu və ya anlaşılmaz sətir görsəniz, issue açın və ya düz
 2. In `src/lang.rs`, add the code to `CODES` and the file to `FILES`, before `en`, and raise the array sizes. English must stay last.
 3. Run `cargo test`: it fails on any missing key.
 
-See `CONTRIBUTING.md` before sending a change.
+See `CONTRIBUTING.md` before sending a change; `docs/ARCHITECTURE.md` explains the code.
 
 ## Tests
 

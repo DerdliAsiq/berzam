@@ -2,6 +2,15 @@
 
 Versions are `MAJOR.MINOR.PATCH`. Before 1.0, MINOR adds features and PATCH only fixes bugs.
 
+## 0.11.0 - 2026-12-13
+
+- `--help` is in Turkish, Azerbaijani or English, like the results.
+- A man page and completions for bash, zsh and fish.
+- Debian packaging in `debian/`, built with packaged crates and without the network. Needs
+  Rust 1.88 or newer.
+- Automated tests on GitHub, `SECURITY.md`, a code of conduct, issue templates and
+  `docs/ARCHITECTURE.md`.
+
 ## 0.10.0 - 2026-12-13
 
 - `--udp` also asks six UDP services: DNS, NTP, SNMP (version 3 only, no password), mDNS, SSDP

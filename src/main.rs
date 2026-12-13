@@ -1,6 +1,6 @@
 use berzam::lang::{self, Lang};
 use berzam::{discovery, mynet, names, output, parse, report, scan, script, syn, tls, udp, update};
-use clap::Parser;
+use clap::{Arg, ArgAction, CommandFactory, FromArgMatches, Parser};
 use std::io::{ErrorKind, IsTerminal, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -9,100 +9,123 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// Port scanner that explains what it finds. Scan only systems you are allowed to.
+// Every option's help text is `help_<field>` in lang/*.txt.
 #[derive(Parser)]
 #[command(version)]
 struct Args {
-    /// IP address, host name or network such as 192.168.1.0/24
     target: Option<String>,
-    /// Scan the local network this machine is on
     #[arg(long, conflicts_with = "target")]
     my_network: bool,
-    /// Ports, e.g. 22,80,1000-2000 [default: 1-1024 and well-known services]
     #[arg(short, long)]
     ports: Option<String>,
-    /// Output language [default: system language]
     #[arg(long, value_parser = lang::CODES)]
     lang: Option<String>,
-    /// Explain one port in detail, without scanning
     #[arg(long, value_name = "PORT", conflicts_with_all = ["target", "my_network", "format"])]
     explain: Option<u16>,
-    /// Install the newest release (only after cargo install, never as root)
     #[arg(long, conflicts_with_all = ["target", "my_network", "explain"])]
     update: bool,
-    /// Also ask the UDP services: DNS, NTP, SNMP, mDNS, SSDP, NetBIOS
     #[arg(long)]
     udp: bool,
-    /// Show each device's name and maker (asks your name server too)
     #[arg(long)]
     names: bool,
-    /// In a network, scan every address, also those that show no sign of life
     #[arg(long)]
     all_hosts: bool,
-    /// Also run your own check script (may be given more than once)
     #[arg(long, value_name = "FILE")]
     script: Vec<PathBuf>,
-    /// No built-in checks and no web page titles
     #[arg(long)]
     no_checks: bool,
-    /// Run only these built-in checks: a name, a category or "smb*" (repeatable)
     #[arg(long, value_name = "NAME", conflicts_with = "no_checks")]
     only_check: Vec<String>,
-    /// Turn built-in checks off, named the same way (repeatable)
     #[arg(long, value_name = "NAME")]
     skip_check: Vec<String>,
-    /// Also run every check script in a folder
     #[arg(long, value_name = "DIR")]
     script_dir: Vec<PathBuf>,
-    /// Longest time a check script may take, in milliseconds [default: --timeout]
     #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(1..=60_000))]
     script_timeout: Option<u64>,
-    /// List the built-in checks
     #[arg(long, conflicts_with_all = ["target", "my_network", "explain", "update"])]
     list_checks: bool,
-    /// Half open (SYN) scan. Needs root or CAP_NET_RAW, else scans normally
     #[arg(long)]
     syn: bool,
-    /// SYN packets per second [default: 10000]
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=1_000_000))]
     rate: Option<u32>,
-    /// Send the SYN probes from this port, to find a firewall that trusts it
     #[arg(long, value_name = "PORT", requires = "syn", value_parser = clap::value_parser!(u16).range(1..))]
     source_port: Option<u16>,
-    /// Cut the SYN probes into IP fragments, to test a firewall (IPv4)
     #[arg(long, requires = "syn")]
     fragment: bool,
-    /// Speed: slow is gentle on weak devices and lossy paths, fast for a quiet network
     #[arg(long, default_value = "normal", value_parser = ["slow", "normal", "fast"])]
     timing: String,
-    /// Print JSON
     #[arg(long, group = "format")]
     json: bool,
-    /// Print CSV, for a spreadsheet
     #[arg(long, group = "format")]
     csv: bool,
-    /// Print XML
     #[arg(long, group = "format")]
     xml: bool,
-    /// Print one tab separated line per port
     #[arg(long, group = "format")]
     grep: bool,
-    /// Also write the report as one HTML page
     #[arg(long, value_name = "FILE")]
     html: Option<PathBuf>,
-    /// Also save the scan, to compare a later one with
     #[arg(long, value_name = "FILE")]
     save: Option<PathBuf>,
-    /// Say what opened and closed since a saved scan
     #[arg(long, value_name = "FILE", conflicts_with = "format")]
     compare: Option<PathBuf>,
-    /// Longest wait per port, in milliseconds; shorter once the host has answered
-    /// [default: 1500]
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..=60_000))]
     timeout: Option<u64>,
-    /// Connections open at the same time [default: 2000]
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..=10_000))]
     concurrency: Option<u16>,
+}
+
+/// The command line, with `--help` in the chosen language.
+fn command(lang: Lang) -> clap::Command {
+    let template = format!(
+        "{{about}}\n\n{} {{usage}}\n\n{}\n{{positionals}}\n\n{}\n{{options}}",
+        lang.text("help_usage"),
+        lang.text("help_arguments"),
+        lang.text("help_options"),
+    );
+    // Our own, as clap's have English texts that cannot be reached before parsing.
+    let help = Arg::new("help").short('h').long("help");
+    let version = Arg::new("version").short('V').long("version");
+    let command = Args::command()
+        .disable_help_flag(true)
+        .disable_version_flag(true)
+        .arg(help.action(ArgAction::Help))
+        .arg(version.action(ArgAction::Version))
+        .about(lang.text("help_about"))
+        .help_template(template);
+    let ids: Vec<String> = command
+        .get_arguments()
+        .map(|arg| arg.get_id().to_string())
+        .collect();
+    ids.into_iter().fold(command, |command, id| {
+        let text = lang.text(&format!("help_{id}"));
+        command.mut_arg(id, |arg| {
+            // Flags have no default or values to hide, and clap refuses to be told so.
+            let takes_value = arg.get_action().takes_values();
+            let arg = arg.help(text);
+            match takes_value {
+                true => arg.hide_default_value(true).hide_possible_values(true),
+                false => arg,
+            }
+        })
+    })
+}
+
+/// `--lang` is wanted before the arguments are parsed, for the help text.
+fn help_lang() -> Lang {
+    let mut args = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned());
+    while let Some(arg) = args.next() {
+        let code = match arg.strip_prefix("--lang") {
+            Some("") => args.next(),
+            Some(rest) => rest.strip_prefix('=').map(str::to_string),
+            None => continue,
+        };
+        if let Some(code) = code {
+            return lang::from_locale(&code);
+        }
+    }
+    system_lang()
 }
 
 fn system_lang() -> Lang {
@@ -255,7 +278,11 @@ async fn resolve(target: &str) -> Option<Vec<IpAddr>> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let args = Args::parse();
+    let matches = command(help_lang()).get_matches();
+    let args = match Args::from_arg_matches(&matches) {
+        Ok(args) => args,
+        Err(e) => e.exit(),
+    };
     let lang = match &args.lang {
         Some(code) => lang::from_locale(code),
         None => system_lang(),
