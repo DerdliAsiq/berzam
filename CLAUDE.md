@@ -1,0 +1,48 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Current state
+
+Versions 0.1 and 0.2 are implemented. The v0.3 plan in `PLAN.md` waits for the user to write START: change no product code before that. `sorunlar.md` (local, never committed) is a review of the documents only, under the old name Gurza; check its claims against the code. `PLAN.md` (in Turkish) holds the scope of each version. Published at https://github.com/DerdliAsiq/berzam, branch `main`.
+
+The user writes Turkish; reply in Turkish.
+
+## Commands
+
+```
+cargo build --release
+cargo test
+cargo test port_specs      # one test
+unshare -rn sh -c 'ip link set lo up && cargo test --offline'   # includes the SYN test
+unshare -rn sh -c 'ip link set lo up && python3 -I bench/lab.py "$PWD/target/release/berzam"'   # benchmark, after a release build
+sudo python3 -I bench/laptop.py   # same checks on the real machine (127.0.0.2, temporary nftables table); the user runs it
+cargo clippy --all-targets
+cargo fmt
+```
+
+## What is being built
+
+Berzam (command `berzam`) is an open-source port scanner in Rust whose goal is inclusion in Kali Linux. Its distinguishing feature is explaining every result on the command line, in plain words, in the user's language, for people who do not know networking. Speed is a secondary goal that must be measured, because Kali weighs overlap with existing tools and already ships RustScan.
+
+## Architecture
+
+`src/main.rs` parses arguments (`clap`), resolves the target and picks the language. `parse.rs` handles port lists and CIDR, `scan.rs` the `tokio` connect scan and banner cleaning, `lang.rs` the texts, `output.rs` the table and JSON. The scanner is our own engine, not a wrapper around Nmap.
+
+Texts are not in the code: `lang/{tr,az,en}.txt` hold `key=value` lines, where a port's value is `short|detail`, and `lang/services.txt` names the explained ports. They are embedded at compile time. A new port or key must be added to all three languages or `every_language_is_complete` fails.
+
+`syn.rs` is the `--syn` engine (raw socket, IPv4): paced SYNs, a second pass for silent ports, replies checked against a per-run cookie. `scan::scan_syn` then connects to open ports for banners; without `CAP_NET_RAW` `main.rs` falls back to the connect scan. `lang/signatures.txt` (our own `port=text` hints) lets a banner override the port number's explanation (`lang::identify`).
+
+`cargo test` passes without `CAP_NET_RAW` by skipping the SYN test, so use the `unshare` command after touching `syn.rs`.
+
+## Versions
+
+`MAJOR.MINOR.PATCH`. The annotated tag `vX.Y.Z` equals `version` in `Cargo.toml`: bump it and add a `CHANGELOG.md` entry in the commit you tag. Before 1.0, MINOR is for features and PATCH for fixes only.
+
+## Constraints
+
+- Never copy or read Nmap's `nmap-service-probes` or `nmap-os-db`: they are under the NPSL. `lang/services.txt` is a hand-written list of common service names, not all of them IANA names.
+- Banner text comes from the scanned host and is untrusted: strip terminal control characters before printing.
+- Automated tests scan only listeners they open on `127.0.0.1`.
+- Keep dependencies few and the build working offline, for Debian packaging. Kali needs tagged releases, not a git head.
+- A speed comparison (against RustScan and `nmap -T4`, all 65,535 ports) must compare the number of open ports found, not only the time.

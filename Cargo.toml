@@ -1,0 +1,12 @@
+[package]
+name = "berzam"
+version = "0.2.0"
+edition = "2021"
+description = "Port scanner that explains results in your language (tr, az, en)"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"
+socket2 = { version = "0.6", features = ["all"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }

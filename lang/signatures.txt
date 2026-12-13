@@ -1,0 +1,17 @@
+22=^ssh-
+3306=mariadb
+3306=mysql
+3306=caching_sha2_password
+5900=^rfb 0
+25=smtp
+21=ftp
+21=filezilla
+110=^+ok
+143=^* ok
+80=^http/
+80=nginx
+80=apache
+80=simplehttp
+80=microsoft-iis
+80=lighttpd
+80=caddy

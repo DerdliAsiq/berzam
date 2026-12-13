@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Speed and accuracy benchmark between two throwaway network namespaces.
+
+Needs unshare, nsenter, ip, nft, tc with netem, and nmap. Root is not needed, and
+only 10.9.0.0/24 inside the new namespaces is scanned. About 8 minutes:
+
+    cargo build --release
+    unshare -rn sh -c 'ip link set lo up && python3 -I bench/lab.py "$PWD/target/release/berzam"'
+"""
+import json, socket, subprocess, sys, time
+BERZAM, TARGET = sys.argv[1], "10.9.0.2"
+def sh(cmd): return subprocess.run(cmd, shell=True, capture_output=True, text=True)
+server = '''
+import socket, sys, time
+socks = []
+for p in [22, 80, 443, 1234, 5432, 8080, 20000, 40000, 55555, 65535]:
+    s = socket.socket(); s.bind(("0.0.0.0", p)); s.listen(128); socks.append(s)
+print("ready", flush=True)
+time.sleep(600)
+'''
+peer = subprocess.Popen(["unshare", "-n", "python3", "-I", "-c", server], stdout=subprocess.PIPE, text=True)
+try:
+    assert peer.stdout.readline().strip() == "ready"
+    n = f"nsenter -t {peer.pid} -n "
+    for c in ["ip link add v0 type veth peer name v1", f"ip link set v1 netns {peer.pid}",
+              "ip addr add 10.9.0.1/24 dev v0", "ip link set v0 up",
+              n + "ip addr add 10.9.0.2/24 dev v1", n + "ip link set v1 up", n + "ip link set lo up",
+              n + "nft add table ip t", n + "nft 'add chain ip t in { type filter hook input priority 0; }'",
+              n + "nft add rule ip t in tcp dport 3306 drop"]:
+        r = sh(c); assert r.returncode == 0, (c, r.stderr)
+    time.sleep(1)
+    want = {22, 80, 443, 1234, 5432, 8080, 20000, 40000, 55555, 65535}
+    def run(name, args):
+        t = time.time(); r = sh(args); took = time.time() - t
+        if args.startswith("nmap"):
+            found = {int(l.split("/")[0]) for l in r.stdout.splitlines() if "/tcp" in l and " open " in l}
+            extra = ""
+        else:
+            j = json.loads(r.stdout); found = {p["port"] for p in j["ports"] if p["state"] == "open"}
+            extra = f"closed={j['closed']} filtered={j['filtered']} {r.stderr.strip()}"
+        print(f"{name:26} {took:6.2f}s open={len(found)}/{len(want)} missed={sorted(want-found)} {extra}")
+    full = f"{BERZAM} {TARGET} -p 1-65535 --json"
+    nmap = f"nmap -sS -Pn -n -p 1-65535 {TARGET}"
+    def all_runs(label):
+        print(f"--- {label}", flush=True)
+        run("berzam connect", full)
+        run("berzam --syn", full + " --syn")
+        run("nmap -T4", nmap + " -T4")
+        run("nmap ayarli", nmap + " --min-rate 10000 --max-retries 1")
+    all_runs("temiz ag")
+    assert sh(n + "tc qdisc add dev v1 root netem delay 20ms loss 1%").returncode == 0
+    sh("tc qdisc add dev v0 root netem delay 20ms")
+    all_runs("40ms gecikme, %1 kayip")
+    sh(n + "tc qdisc del dev v1 root"); sh("tc qdisc del dev v0 root")
+    ports = ",".join(map(str, sorted(want)))
+    assert sh(n + f"nft add rule ip t in tcp dport != '{{{ports}}}' drop").returncode == 0
+    all_runs("guvenlik duvarli cihaz (acik olmayan her port sessiz)")
+finally:
+    peer.kill()
