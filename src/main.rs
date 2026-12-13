@@ -144,7 +144,14 @@ async fn main() -> ExitCode {
     }
     let result = match half_open {
         Some(result) => result,
-        None => scan::scan(&ips, &ports, &opts).await,
+        None => {
+            let worst = scan::worst_case(ips.len() * ports.len(), &opts);
+            let ipv4 = ips.iter().all(IpAddr::is_ipv4);
+            if let Some(warning) = output::long_scan(worst, lang, ipv4) {
+                eprintln!("{warning}");
+            }
+            scan::scan(&ips, &ports, &opts).await
+        }
     };
     if args.json {
         print(&output::json(&result, lang));

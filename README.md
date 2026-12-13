@@ -23,12 +23,12 @@ sudo ./target/release/berzam 192.168.1.1 -p 1-65535 --syn
 root or `CAP_NET_RAW`; without it Berzam says so and scans normally. It pays off on
 hosts whose firewall drops packets. On a quiet local network the normal scan is faster.
 
-## Limits of version 0.2
+## Limits of version 0.3
 
 - No UDP or operating system detection. SYN scan is IPv4 only.
 - After a SYN scan, open ports get one full connection to read the banner.
 - A silent port is tried once (twice with `--syn`). On a lossy network raise `--timeout`.
-- No TLS: services on ports such as 443 show no banner.
+- No TLS: services on ports such as 443 show no banner, and the table says so.
 - `--help` and option errors are in English.
 - The port explanations have not yet been reviewed by native speakers.
 
@@ -37,6 +37,8 @@ hosts whose firewall drops packets. On a quiet local network the normal scan is 
 1. Copy `lang/en.txt` to `lang/<code>.txt` and translate the values.
 2. In `src/lang.rs`, add the code to `CODES` and the file to `FILES`, before `en`, and raise the array sizes. English must stay last.
 3. Run `cargo test`: it fails on any missing key.
+
+See `CONTRIBUTING.md` before sending a change.
 
 ## Tests
 

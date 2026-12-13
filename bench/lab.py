@@ -2,13 +2,14 @@
 """Speed and accuracy benchmark between two throwaway network namespaces.
 
 Needs unshare, nsenter, ip, nft, tc with netem, and nmap. Root is not needed, and
-only 10.9.0.0/24 inside the new namespaces is scanned. About 8 minutes:
+only 10.9.0.0/24 inside the new namespaces is scanned. Each scan runs 3 times. About 11 minutes:
 
     cargo build --release
     unshare -rn sh -c 'ip link set lo up && python3 -I bench/lab.py "$PWD/target/release/berzam"'
 """
-import json, socket, subprocess, sys, time
+import json, socket, statistics, subprocess, sys, time
 BERZAM, TARGET = sys.argv[1], "10.9.0.2"
+REPEAT = 3
 def sh(cmd): return subprocess.run(cmd, shell=True, capture_output=True, text=True)
 server = '''
 import socket, sys, time
@@ -30,15 +31,26 @@ try:
         r = sh(c); assert r.returncode == 0, (c, r.stderr)
     time.sleep(1)
     want = {22, 80, 443, 1234, 5432, 8080, 20000, 40000, 55555, 65535}
-    def run(name, args):
+    def once(args):
         t = time.time(); r = sh(args); took = time.time() - t
+        assert r.returncode == 0, (args, r.stderr)
         if args.startswith("nmap"):
             found = {int(l.split("/")[0]) for l in r.stdout.splitlines() if "/tcp" in l and " open " in l}
-            extra = ""
         else:
-            j = json.loads(r.stdout); found = {p["port"] for p in j["ports"] if p["state"] == "open"}
-            extra = f"closed={j['closed']} filtered={j['filtered']} {r.stderr.strip()}"
-        print(f"{name:26} {took:6.2f}s open={len(found)}/{len(want)} missed={sorted(want-found)} {extra}")
+            found = {p["port"] for p in json.loads(r.stdout)["ports"] if p["state"] == "open"}
+            # A silent fall back to the connect scan would make the --syn numbers lies.
+            assert "--syn" not in args or "SYN" not in r.stderr, r.stderr
+        return took, want - found
+    def run(name, args):
+        results = [once(args)]
+        # Runs over a minute are repeated no further.
+        while len(results) < REPEAT and results[0][0] < 60:
+            results.append(once(args))
+        times = sorted(t for t, _ in results)
+        missed = set().union(*(m for _, m in results))
+        print(f"{name:14} median {statistics.median(times):7.2f}s  min {times[0]:7.2f}  max {times[-1]:7.2f}"
+              f"  n={len(times)}  missed={sorted(missed)}", flush=True)
+    print(sh("nmap --version").stdout.splitlines()[0])
     full = f"{BERZAM} {TARGET} -p 1-65535 --json"
     nmap = f"nmap -sS -Pn -n -p 1-65535 {TARGET}"
     def all_runs(label):

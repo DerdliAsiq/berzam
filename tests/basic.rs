@@ -278,3 +278,81 @@ fn syn_without_permission_falls_back() {
     let said = String::from_utf8_lossy(&out.stderr).contains(notice);
     assert_eq!(said, !syn::available());
 }
+
+fn finding(port: u16, state: scan::State, banner: Option<&str>) -> scan::Finding {
+    scan::Finding {
+        ip: LOCAL,
+        port,
+        state,
+        banner: banner.map(Into::into),
+    }
+}
+
+#[test]
+fn full_scan_hint_only_for_one_host_that_answered() {
+    let en = lang::Lang("en");
+    let hint =
+        |scan: &scan::Scan, many| output::table(scan, en, many, Some("h")).contains("-p 1-65535");
+    let answered = scan::Scan {
+        found: vec![],
+        closed: 5,
+        filtered: 0,
+    };
+    let silent = scan::Scan {
+        found: vec![],
+        closed: 0,
+        filtered: 5,
+    };
+    assert!(hint(&answered, false));
+    assert!(!hint(&silent, false), "silent host");
+    assert!(!hint(&answered, true), "a whole network");
+}
+
+#[test]
+fn encrypted_ports_explain_the_missing_banner() {
+    let en = lang::Lang("en");
+    let note = en.text("tls_no_banner");
+    assert_ne!(note, "?");
+    let table = |f| {
+        output::table(
+            &scan::Scan {
+                found: vec![f],
+                closed: 0,
+                filtered: 0,
+            },
+            en,
+            false,
+            None,
+        )
+    };
+    assert!(table(finding(443, scan::State::Open, None)).contains(note));
+    assert!(!table(finding(443, scan::State::Open, Some("x"))).contains(note));
+    assert!(!table(finding(443, scan::State::Closed, None)).contains(note));
+    assert!(!table(finding(80, scan::State::Open, None)).contains(note));
+}
+
+#[test]
+fn long_scans_are_announced() {
+    let opts = scan::Options {
+        timeout: Duration::from_millis(1500),
+        concurrency: 500,
+        keep_all: false,
+    };
+    assert_eq!(scan::worst_case(1083, &opts), Duration::from_millis(4500));
+    let all = scan::worst_case(65535, &opts);
+    assert_eq!(all, Duration::from_secs(198));
+    let tr = lang::Lang("tr");
+    assert_eq!(output::long_scan(Duration::from_secs(29), tr, true), None);
+    let warning = output::long_scan(all, tr, true).unwrap();
+    assert!(
+        warning.contains("3 dk") && warning.contains("--syn"),
+        "{warning}"
+    );
+    assert!(!output::long_scan(all, tr, false).unwrap().contains("--syn"));
+    assert!(output::long_scan(Duration::from_secs(45), tr, true)
+        .unwrap()
+        .contains("45 sn"));
+    assert!(output::long_scan(Duration::from_secs(50_000), tr, true)
+        .unwrap()
+        .contains("14 saat"));
+}

@@ -1,4 +1,4 @@
-# Berzam: analiz ve plan (v0.2 yazıldı, v0.3 için START bekleniyor)
+# Berzam: analiz ve plan (v0.3 yazıldı, v0.4 için START bekleniyor)
 
 ## Amaç
 
@@ -91,21 +91,29 @@ Her senaryoda `berzam`, `berzam --syn` ve ayarlı nmap aynı sayıda açık port
 Temiz ağda `--syn` daha yavaş, çünkü hız sınırı (saniyede 10.000 paket) 65.535 port için
 en az yaklaşık 6,5 saniye demek.
 
-## v0.3 planı (START bekliyor)
+## v0.3 (yapıldı)
 
-Kaynak: yalnızca belgeler okunarak yapılmış harici bir inceleme ve gerçek makine testi.
+1. ✅ git deposu ve **v0.2.0** etiketi. v0.1 kodu üzerine yazıldığı için etiketlenemedi.
+2. ✅ "Tümünü tara" ipucu yalnızca tek ve cevap veren cihazda gösteriliyor.
+3. ✅ 30 saniyeyi aşabilecek taramada başta uyarı.
+4. ✅ Banner okunamayan TLS portlarında açıklayıcı not.
+5. ✅ Yanlış onay numaralı SYN cevabının reddedildiğini doğrulayan test.
+6. ✅ Ölçüm tekrarlandı (aşağıda).
+7. ✅ `CONTRIBUTING.md` ve `CHANGELOG.md`.
 
-### Yapılacaklar, sırayla
+### v0.3 ölçümü (13.12.2026)
 
-1. ✅ `git init`, ilk commit ve **v0.2.0** etiketi yapıldı. v0.1 kodu üzerine yazıldığı için etiketlenemedi.
-2. **Hata:** "tümünü taramak için `-p 1-65535`" ipucu, hiç cevap vermeyen cihazda ve ağ
-   taramalarında da çıkıyor. Yalnızca tek ve cevap veren cihazda gösterilecek.
-   `192.168.1.0/24` için tüm portlar kabaca 14 saat sürer (hesap, ölçüm değil).
-3. `--syn` olmadan uzun sürecek taramada başta uyarı: en kötü durum süresi ve `--syn` önerisi.
-4. TLS portlarında (443, 8443 gibi) banner yoksa nedenini söyleyen not.
-5. SYN testi: yanlış onay numaralı (cookie) cevabın reddedildiğini doğrula.
-6. Ölçümü en az 3 kez tekrarla (yalnız kritik karşılaştırmalar) ve nmap sürümünü yaz.
-7. `CONTRIBUTING.md` (`CHANGELOG.md` eklendi).
+Sanal ağ (`bench/lab.py`), gecikme ve kayıp `tc netem` ile, 65.535 port, nmap 7.993.
+Ortanca süre; 3 tekrar, `*` işaretliler tek sefer (bir dakikadan uzun). Her taramada 10 açık portun hepsi bulundu.
+"nmap ayarlı": `-sS --min-rate 10000 --max-retries 1`.
+
+| Senaryo | berzam | berzam `--syn` | `nmap -sS -T4` | nmap ayarlı |
+|---|---|---|---|---|
+| Temiz ağ | 2,0 sn | 9,9 sn | 1,6 sn | 0,6 sn |
+| 40 ms gecikme, %1 kayıp | 8,2 sn | 10,0 sn | 103 sn* | 6,9 sn |
+| Açık olmayan her port sessiz | 198 sn* | 16,4 sn | 89 sn* | 13,4 sn |
+
+Tekrarlar arasında fark 0,2 saniyeden az. Sonuç değişmedi: berzam ayarlı nmap'ten hızlı değil.
 
 ### İncelemedeki güncel olmayan veya yanlış noktalar
 
@@ -121,6 +129,85 @@ Kaynak: yalnızca belgeler okunarak yapılmış harici bir inceleme ve gerçek m
 - RustScan ile karşılaştırma için RustScan kurulmalı.
 - Marka araması.
 - Proje klasörü hâlâ `~/gurza`; istenirse adı değiştirilebilir.
+
+## v0.4 planı: TLS uyarıları ve hızlı ağ taraması (START bekliyor)
+
+### Kararlar
+
+- Öncelik TLS bilgisi; asıl kullanıcı yeni başlayanlar.
+- Sertifika her açık TLS portunda kendiliğinden okunur.
+- Tabloda sertifika **yalnızca sorun varsa** görünür.
+- Ağ taraması hızlandırması v0.4'e dahil.
+- Açıklamaları GitHub topluluğu inceleyecek.
+- Kali başvurusu için tarih yok, olgunlaşınca.
+
+### Kullanıcının göreceği
+
+```
+PORT     DURUM  SERVİS  AÇIKLAMA
+443/tcp  açık   https   Şifreli web sayfası (HTTPS)  [nginx/1.24]
+         ! Sertifikanın süresi 12 gün sonra doluyor.
+
+246 adres cevap vermedi, atlandı. Güvenlik duvarlı cihaz olabilir; hepsini taramak için --all-hosts
+```
+
+### Adımlar
+
+0. v0.3.0'ı commit et, etiketle ve GitHub'a gönder. `yeniozellik.md` dışarıda kalır.
+1. **Ağ taraması:** birden fazla adreste önce 22, 80, 443, 445, 139, 3389, 53, 8080, 23, 21, 62078
+   portları denenir. Açık veya kapalı cevap veren ya da yerel ağda ARP tablosunda görünen adres
+   "var" sayılır; yalnız onlar taranır. Tek adres asla atlanmaz. `--all-hosts` hepsini tarar.
+2. **TLS:** açık TLS portunda el sıkışma ve sertifika okuma; HTTPS'te sunucu adı.
+3. Üç dilde yeni metinler. `--json` çıktısında tüm sertifika bilgisi ve atlanan adres sayısı.
+4. README'ye Türkçe ve Azerbaycanca "çeviri incelemesine yardım et" bölümü.
+5. Testler, `bench/` ölçümü, belgeler, sürüm 0.4.0.
+
+### "Sorun" ne demek (öneri, değiştirilebilir)
+
+Süresi dolmuş veya 30 günden az kalmış sertifika. Kendi imzalı olmak tek başına sorun sayılmaz
+(ev modemlerinde olağan) ve yalnız `--json` çıktısında görünür.
+
+### Kurallar
+
+- Sertifika **doğrulanmaz, yalnızca okunur**. Çıktı hiçbir zaman "güvenli" demez.
+  Uyarı olmaması güvenli demek değildir; `--explain` metninde yazılır.
+- Sertifikadaki her metin güvenilmezdir; banner gibi temizlenir.
+- El sıkışma da banner okuma gibi zaman aşımına bağlıdır.
+
+### Testler
+
+- `127.0.0.1` üzerinde test sırasında üretilen sertifikayla TLS dinleyicisi: geçerli, süresi dolmuş,
+  az kalmış, TLS konuşmayan, cevap vermeyen.
+- ARP tablosu okuma ve "var mı" kararı ağsız birim testle.
+- Sessiz adresli ağ taraması yalıtılmış ağda (`unshare`, `nft`).
+
+### Yeni bağımlılıklar
+
+`rustls`, `tokio-rustls`, `ring`, `x509-parser`; testte `rcgen`. Hepsinin Debian (sid) kaynak paketi var
+(13.12.2026). Sürüm uyumu ve internetsiz derleme uygulama sırasında doğrulanacak.
+
+### Riskler
+
+- Yerel ağ dışında, 11 portun hepsine sessiz kalan cihaz atlanır. Bu yüzden atlanan sayı
+  her zaman yazılır.
+- Bazı yönlendiriciler her adrese ARP cevabı verebilir; o zaman tarama yalnızca yavaşlar.
+
+### Kapsam dışı
+
+TLS 1.2'den eski sürümler, STARTTLS (25, 587, 143), sertifika zinciri doğrulaması, `debian/` klasörü.
+
+## v0.5 taslağı: betik sistemi (v0.4'ten sonra ayrıntılanacak)
+
+Harici bir taslaktan, seçilen yön: basit kurallar ve kum havuzunda Rhai betikleri.
+
+- Basit kurallar zaten var: `lang/signatures.txt`. Yeni bir dosya biçimi açılmayacak, gerekirse genişletilecek.
+- Rhai (saf Rust, Debian'da kaynak paketi var: 1.27.0). `--script` verilmedikçe hiçbir betik çalışmaz.
+- Betik yalnızca **taranan cihaza ve porta** bizim verdiğimiz işlevlerle erişir; adres seçemez.
+  Her okuma ve yazma süre ve boyut sınırlıdır. Dosya, işlem ve `import` erişimi yoktur.
+- Sınırlar: işlem sayısı, çağrı derinliği, metin ve dizi boyutu (Rhai'de toplam bellek sınırı ayarı yok).
+- Betik çıktısı temizlenir ve kaynağı belli olacak şekilde port açıklamasının **yanına** yazılır.
+- Yalnızca bilgi toplayan betikler; sömürü betiği yok. Nmap betikleri okunmaz ve kopyalanmaz.
+- İlk adaylar: MySQL sürümü, SMB imzalama, Redis parola durumu.
 
 ## Teknik tercihler
 

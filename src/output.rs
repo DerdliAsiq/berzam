@@ -1,6 +1,10 @@
 use crate::lang::{self, Lang};
 use crate::scan::{Scan, State};
 use serde_json::json;
+use std::time::Duration;
+
+/// Ports that expect TLS, which we do not speak, so they send us nothing to read.
+const TLS_PORTS: [u16; 11] = [443, 465, 636, 990, 993, 995, 2376, 5986, 6443, 8443, 10250];
 
 fn state_key(state: State) -> &'static str {
     match state {
@@ -33,7 +37,12 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
                     .map_or(lang.text("unknown_port"), |p| p.0)
                     .to_string(),
             ]);
-            banners.push(f.banner.as_deref());
+            let unread =
+                f.state == State::Open && f.banner.is_none() && TLS_PORTS.contains(&f.port);
+            banners.push(match f.banner.as_deref() {
+                None if unread => Some(lang.text("tls_no_banner")),
+                banner => banner,
+            });
             hosts.push(f.ip.to_string());
         }
         let width = |i: usize| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0);
@@ -87,7 +96,9 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
     } else {
         out += &format!("{}\n", lang.text("none_open"));
     }
-    if let Some(target) = common_only {
+    // Not for a silent host or a whole network: all ports there could take hours.
+    let answered = !show_host && open.len() + scan.closed > 0;
+    if let Some(target) = common_only.filter(|_| answered) {
         out += &format!(
             "{} berzam {target} -p 1-65535 --lang {}\n",
             lang.text("all_ports"),
@@ -95,6 +106,23 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
         );
     }
     out
+}
+
+/// A warning for a scan that may take long. None if it cannot.
+pub fn long_scan(worst: Duration, lang: Lang, syn_would_help: bool) -> Option<String> {
+    let secs = worst.as_secs();
+    let (amount, unit) = match secs {
+        0..30 => return None,
+        30..120 => (secs, "unit_sec"),
+        120..7200 => ((secs + 30) / 60, "unit_min"),
+        _ => ((secs + 1800) / 3600, "unit_hour"),
+    };
+    let time = format!("{amount} {}", lang.text(unit));
+    let mut warning = lang.text("long_scan").replace("{t}", &time);
+    if syn_would_help {
+        warning = format!("{warning} {}", lang.text("try_syn"));
+    }
+    Some(warning)
 }
 
 pub fn json(scan: &Scan, lang: Lang) -> String {

@@ -130,6 +130,13 @@ async fn probe(addr: SocketAddr, opts: Options) -> Finding {
 
 /// SYN scan to find the open ports, then an ordinary connection to each open one
 /// to read its banner. Fails if raw sockets are not permitted.
+/// How long a connect scan takes if nothing ever answers.
+pub fn worst_case(probes: usize, opts: &Options) -> Duration {
+    let rounds = probes.div_ceil(opts.concurrency.max(1));
+    opts.timeout
+        .saturating_mul(u32::try_from(rounds).unwrap_or(u32::MAX))
+}
+
 pub async fn scan_syn(
     ips: &[Ipv4Addr],
     ports: &[u16],

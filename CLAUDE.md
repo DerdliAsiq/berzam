@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Current state
 
-Versions 0.1 and 0.2 are implemented. The v0.3 plan in `PLAN.md` waits for the user to write START: change no product code before that. `sorunlar.md` (local, never committed) is a review of the documents only, under the old name Gurza; check its claims against the code. `PLAN.md` (in Turkish) holds the scope of each version. Published at https://github.com/DerdliAsiq/berzam, branch `main`.
+Versions 0.1 to 0.3 are implemented. New product work is planned in `PLAN.md` first and waits for the user to write START. `sorunlar.md` (local, never committed) is a review of the documents only, under the old name Gurza; check its claims against the code. `PLAN.md` (in Turkish) holds the scope of each version. Published at https://github.com/DerdliAsiq/berzam, branch `main`.
 
 The user writes Turkish; reply in Turkish.
 

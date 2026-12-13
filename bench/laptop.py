@@ -38,7 +38,7 @@ def run(name, cmd, want):
     if r.returncode:
         print(f"  {name:12} HATA: {r.stderr.strip()}")
         return
-    note = r.stderr.strip()
+    note = r.stderr.strip() if "--syn" in cmd else ""
     if cmd[0] == "nmap":
         found = {int(l.split("/")[0]) for l in r.stdout.splitlines() if "/tcp" in l and " open " in l}
     else:

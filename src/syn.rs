@@ -78,6 +78,28 @@ pub fn available() -> bool {
     raw_socket().is_ok()
 }
 
+/// Our sequence number for a target. A reply must acknowledge it, so strangers
+/// cannot fake results by guessing.
+fn seq_for(secret: &RandomState, target: SocketAddrV4) -> u32 {
+    secret.hash_one(target) as u32
+}
+
+/// Keeps a packet's result if it really is a reply to one of our probes.
+fn record(
+    answers: &mut HashMap<SocketAddrV4, State>,
+    secret: &RandomState,
+    sport: u16,
+    packet: &[u8],
+) {
+    let Some((ip, port, ack, state)) = parse_reply(packet, sport) else {
+        return;
+    };
+    let target = SocketAddrV4::new(ip, port);
+    if ack == seq_for(secret, target).wrapping_add(1) {
+        answers.entry(target).or_insert(state);
+    }
+}
+
 /// The address our packets to `dst` will leave from. Sends nothing.
 fn source_for(dst: Ipv4Addr) -> io::Result<Ipv4Addr> {
     let udp = UdpSocket::bind("0.0.0.0:0")?;
@@ -96,29 +118,17 @@ struct Probe {
 }
 
 impl Probe {
-    /// Our sequence number for a target. A reply must acknowledge it, so strangers
-    /// cannot fake results by guessing.
-    fn seq(&self, target: SocketAddrV4) -> u32 {
-        self.secret.hash_one(target) as u32
-    }
-
     /// Records every reply that is waiting.
     fn drain(&mut self) {
         let mut buf = [0u8; 128];
         // Non-blocking: stops with WouldBlock when the queue is empty.
         while let Ok(n) = (&self.socket).read(&mut buf) {
-            let Some((ip, port, ack, state)) = parse_reply(&buf[..n], self.sport) else {
-                continue;
-            };
-            let target = SocketAddrV4::new(ip, port);
-            if ack == self.seq(target).wrapping_add(1) {
-                self.answers.entry(target).or_insert(state);
-            }
+            record(&mut self.answers, &self.secret, self.sport, &buf[..n]);
         }
     }
 
     fn send(&mut self, source: Ipv4Addr, target: SocketAddrV4) {
-        let seq = self.seq(target);
+        let seq = seq_for(&self.secret, target);
         let segment = syn_segment(source, *target.ip(), self.sport, target.port(), seq);
         let to = SockAddr::from(SocketAddrV4::new(*target.ip(), 0));
         for _ in 0..100 {
@@ -237,6 +247,37 @@ mod tests {
         // Summing a segment that includes its own checksum gives zero.
         let pseudo = [192, 0, 2, 1, 192, 0, 2, 2, 0, 6, 0, 24];
         assert_eq!(checksum(&[&pseudo, &s]), 0);
+    }
+
+    #[test]
+    fn only_replies_that_know_our_number_count() {
+        let secret = RandomState::new();
+        let target = SocketAddrV4::new(B, 22);
+        let good = seq_for(&secret, target).wrapping_add(1);
+        let mut answers = HashMap::new();
+        for forged in [good.wrapping_add(1), good.wrapping_sub(1), !good] {
+            record(
+                &mut answers,
+                &secret,
+                40000,
+                &reply(0x12, 22, 40000, forged, 5),
+            );
+        }
+        // The right number for another port is still the wrong number.
+        record(
+            &mut answers,
+            &secret,
+            40000,
+            &reply(0x12, 23, 40000, good, 5),
+        );
+        assert!(answers.is_empty(), "{answers:?}");
+        record(
+            &mut answers,
+            &secret,
+            40000,
+            &reply(0x12, 22, 40000, good, 5),
+        );
+        assert_eq!(answers.get(&target), Some(&State::Open));
     }
 
     #[test]
