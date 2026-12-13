@@ -1,3 +1,4 @@
+use crate::lang;
 use crate::script::{self, Level, Note, Script};
 use crate::syn;
 use crate::tls;
@@ -25,6 +26,8 @@ pub struct Finding {
     pub port: u16,
     pub state: State,
     pub banner: Option<String>,
+    /// The banner came in an HTTP reply: a web server, whatever it calls itself.
+    pub http: bool,
     pub cert: Option<crate::tls::Cert>,
     /// What the checks found out.
     pub notes: Vec<Note>,
@@ -38,6 +41,7 @@ impl Finding {
             port: addr.port(),
             state,
             banner: None,
+            http: false,
             cert: None,
             notes: Vec::new(),
         }
@@ -163,10 +167,14 @@ const HTTP_PORTS: [u16; 8] = [80, 81, 3000, 5000, 8000, 8008, 8080, 8888];
 /// One printable line from what the server sent. The bytes are untrusted:
 /// control and text-direction characters must never reach the terminal.
 pub fn banner_from(bytes: &[u8]) -> Option<String> {
-    let bytes = mysql_version(bytes).unwrap_or(bytes);
-    let text = String::from_utf8_lossy(bytes);
+    let version = mysql_version(bytes);
+    let text = String::from_utf8_lossy(version.unwrap_or(bytes));
     let mut lines = text.lines().map(clean).filter(|l| !l.is_empty());
     let first = lines.next()?;
+    // A MariaDB version names itself; a MySQL one is only a number.
+    if version.is_some() && !first.to_ascii_lowercase().contains("maria") {
+        return Some(format!("MySQL {first}"));
+    }
     if first.starts_with("HTTP/") {
         let server = lines.find_map(|l| {
             let (name, value) = l.split_once(':')?;
@@ -219,6 +227,7 @@ impl Scan {
 #[derive(Debug, Default)]
 pub struct Web {
     pub banner: Option<String>,
+    pub http: bool,
     /// The title of a web server's front page.
     pub title: Option<String>,
 }
@@ -277,6 +286,7 @@ pub(crate) async fn ask_http<S: AsyncRead + AsyncWrite + Unpin>(
     let head = find(&page, b"\r\n\r\n").map_or(&page[..], |end| &page[..end]);
     Web {
         banner: banner_from(head),
+        http: page.starts_with(b"HTTP/"),
         // A redirect or error page is titled after the error, not after the device.
         title: (title && succeeded(&page))
             .then(|| html_title(&page))
@@ -295,12 +305,13 @@ async fn read_banner(stream: &mut TcpStream, port: u16, title: bool, wait: Durat
     };
     Web {
         banner: timeout(greeting_wait(wait), exchange).await.ok().flatten(),
-        title: None,
+        ..Web::default()
     }
 }
 
 fn heard(finding: &mut Finding, web: Web) {
     finding.banner = web.banner;
+    finding.http = web.http;
     if let Some(title) = web.title {
         finding.notes.push(Note {
             script: "http-title".into(),
@@ -315,7 +326,18 @@ fn heard(finding: &mut Finding, web: Web) {
 async fn identify(mut stream: TcpStream, finding: &mut Finding, opts: Options) {
     let port = finding.port;
     if !tls::PORTS.contains(&port) {
-        let web = read_banner(&mut stream, port, opts.titles, opts.timeout).await;
+        let start = Instant::now();
+        let mut web = read_banner(&mut stream, port, opts.titles, opts.timeout).await;
+        // Silent: a web server waits to be asked. Not with --no-checks, and the two
+        // waits together stay within one --timeout.
+        if web.banner.is_none() && opts.titles && lang::may_ask_web(port) {
+            let left = opts.timeout.saturating_sub(start.elapsed());
+            let deadline = Instant::now() + left.min(greeting_wait(opts.timeout));
+            let addr = SocketAddr::new(finding.ip, port);
+            if let Ok(Ok(mut again)) = timeout_at(deadline, TcpStream::connect(addr)).await {
+                web = ask_http(&mut again, true, deadline).await;
+            }
+        }
         heard(finding, web);
         return;
     }
@@ -442,6 +464,7 @@ pub async fn scan_syn(
             let (seen, _) = probe(SocketAddr::V4(target), opts, Arc::default()).await;
             Finding {
                 banner: seen.banner,
+                http: seen.http,
                 cert: seen.cert,
                 notes: seen.notes,
                 ..finding

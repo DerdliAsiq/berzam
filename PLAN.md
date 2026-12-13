@@ -485,7 +485,11 @@ yerine 194 MB (254 binde 170 MB). 6 ve 9 için ayrı test yok; 6 ölçümle doğ
 **Bakılmadı:** `bench/lab.py` ve `laptop.py`, gerçek yerel ağ ve VPN, gerçek SMB ve FTP sunucuları,
 Debian paketleriyle derleme, Azerbaycanca ve İngilizce metinlerin tamamı.
 
-## v0.8: servisi port numarasından değil cevabından tanımak (START bekliyor)
+## v0.8: servisi port numarasından değil cevabından tanımak (yapıldı)
+
+**Sonuç:** 21 numaralı porttaki yedi deneme (FTP, SSH, web, SMTP, MariaDB, tanınmayan, sessiz)
+tek tek çalıştırıldı ve hiçbiri yanlış yere "FTP" demedi; sessiz port "ftp, tahmin" diyor.
+Testler 2121 numaralı portta ve saf fonksiyonla aynı kuralları denetliyor.
 
 **Ölçüm (13.12.2026, 21 numaralı porta sahte servisler):**
 

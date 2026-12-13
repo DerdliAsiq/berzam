@@ -135,7 +135,8 @@ fn output_explains_in_the_chosen_language() {
         ip: LOCAL,
         port: 22,
         state: scan::State::Open,
-        banner: Some("OpenSSH".into()),
+        banner: Some("SSH-2.0-OpenSSH".into()),
+        http: false,
         cert: None,
         notes: Vec::new(),
     }];
@@ -196,19 +197,20 @@ fn closed_pipe_is_not_a_crash() {
 
 #[test]
 fn banners_identify_services() {
-    let id = |port, banner| lang::identify(port, Some(banner));
-    assert_eq!(id(2200, "SSH-2.0-OpenSSH_9.6"), 22);
-    assert_eq!(id(8080, "SSH-2.0-dropbear"), 22);
-    assert_eq!(id(2525, "220 mail.example ESMTP Postfix"), 25);
-    assert_eq!(id(2100, "220 (vsFTPd 3.0.5)"), 21);
-    assert_eq!(id(5901, "RFB 003.008"), 5900);
-    assert_eq!(id(3307, "5.5.5-10.11.6-MariaDB"), 3306);
-    assert_eq!(id(12345, "nginx/1.24.0"), 80);
+    let id = |port, banner| lang::recognise(port, Some(banner), false).id;
+    assert_eq!(id(2200, "SSH-2.0-OpenSSH_9.6"), Some(22));
+    assert_eq!(id(8080, "SSH-2.0-dropbear"), Some(22));
+    assert_eq!(id(2525, "220 mail.example ESMTP Postfix"), Some(25));
+    assert_eq!(id(2100, "220 (vsFTPd 3.0.5)"), Some(21));
+    assert_eq!(id(5901, "RFB 003.008"), Some(5900));
+    assert_eq!(id(3307, "5.5.5-10.11.6-MariaDB"), Some(3306));
+    assert_eq!(id(3307, "MySQL 8.0.36"), Some(3306));
+    assert_eq!(id(12345, "nginx/1.24.0"), Some(80));
     // A web server on a port with its own note keeps that note.
-    assert_eq!(id(8080, "nginx/1.24.0"), 8080);
-    assert_eq!(id(443, "Apache"), 443);
-    assert_eq!(id(4000, "hello"), 4000);
-    assert_eq!(lang::identify(4000, None), 4000);
+    assert_eq!(id(8080, "nginx/1.24.0"), Some(8080));
+    assert_eq!(id(443, "Apache"), Some(443));
+    assert_eq!(id(4000, "hello"), Some(4000));
+    assert_eq!(lang::recognise(4000, None, false).id, Some(4000));
 }
 
 #[test]
@@ -218,6 +220,7 @@ fn output_uses_the_banner_and_suggests_a_full_scan() {
         port: 2200,
         state: scan::State::Open,
         banner: Some("SSH-2.0-OpenSSH".into()),
+        http: false,
         cert: None,
         notes: Vec::new(),
     }];
@@ -304,6 +307,7 @@ fn finding(port: u16, state: scan::State, banner: Option<&str>) -> scan::Finding
         port,
         state,
         banner: banner.map(Into::into),
+        http: false,
         cert: None,
         notes: Vec::new(),
     }
@@ -453,6 +457,7 @@ fn certificate_is_mentioned_only_when_something_is_wrong() {
     let en = lang::Lang("en");
     let with = |days| scan::Scan {
         found: vec![scan::Finding {
+            http: false,
             cert: Some(cert(days)),
             ..finding(443, scan::State::Open, None)
         }],
@@ -755,10 +760,13 @@ fn a_mysql_greeting_shows_only_the_version() {
         packet.extend(body);
         packet
     };
-    for version in ["8.0.36", "5.5.5-10.11.2-MariaDB"] {
+    for (version, shown) in [
+        ("8.0.36", "MySQL 8.0.36"),
+        ("5.5.5-10.11.2-MariaDB", "5.5.5-10.11.2-MariaDB"),
+    ] {
         assert_eq!(
             scan::banner_from(&greeting(version)).as_deref(),
-            Some(version)
+            Some(shown)
         );
     }
     // Text that merely has a line break in the same place is left alone.
@@ -814,8 +822,11 @@ fn a_high_port_is_still_known_by_what_it_says() {
     assert!(en.port(65535).is_some());
     // Below the range of temporary ports nothing is guessed.
     assert!(en.port(40000).is_none());
-    assert_eq!(lang::identify(50000, Some("nginx/1.24")), 80);
-    assert_eq!(lang::identify(50000, None), 50000);
+    assert_eq!(
+        lang::recognise(50000, Some("nginx/1.24"), false).id,
+        Some(80)
+    );
+    assert_eq!(lang::recognise(50000, None, false).id, Some(50000));
 }
 
 fn run_berzam(args: &[&str]) -> std::process::Output {

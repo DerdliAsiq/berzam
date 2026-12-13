@@ -193,6 +193,7 @@ fn open_port(port: u16, notes: Vec<Note>) -> scan::Scan {
             port,
             state: scan::State::Open,
             banner: Some("srv".into()),
+            http: false,
             cert: None,
             notes,
         }],

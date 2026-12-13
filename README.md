@@ -33,6 +33,17 @@ cargo install --git https://github.com/DerdliAsiq/berzam
 berzam --update
 ```
 
+## What answers on a port
+
+Each open port says where its name comes from: `reply` (the program said so), `guess` (only the
+port number, because nothing was heard or nothing settles it) or `differs` (the reply is not what
+one expects on that port, with a warning under it). A program that imitates another one's
+greeting is taken at its word.
+
+Where a greeting was expected, or the port has no note of its own, a silent port is asked for a
+web page on a second connection. `--no-checks` turns this off; printer ports are never asked.
+The signatures are in `lang/signatures.txt`, which describes its own format.
+
 ## SYN scan
 
 `--syn` sends half open probes (`--rate` packets per second, default 10000). It needs
@@ -80,7 +91,7 @@ for a lossy network.
 If a port you expect is missing, raise `--timeout`, lower `--concurrency`, or try `--syn` (needs
 root).
 
-## Limits of version 0.7
+## Limits of version 0.8
 
 - No UDP or operating system detection. SYN scan is IPv4 only.
 - IPv6 link-local addresses (`fe80::`) cannot be scanned.

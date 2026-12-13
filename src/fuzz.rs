@@ -73,7 +73,8 @@ fn banners_and_titles() {
             let data = noise.spoil(sample);
             if let Some(banner) = scan::banner_from(&data) {
                 printable(&banner);
-                lang::identify(80, Some(&banner));
+                lang::recognise(80, Some(&banner), false);
+                lang::recognise(21, Some(&banner), true);
             }
             if let Some(title) = scan::html_title(&data) {
                 printable(&title);

@@ -2,6 +2,16 @@
 
 Versions are `MAJOR.MINOR.PATCH`. Before 1.0, MINOR adds features and PATCH only fixes bugs.
 
+## 0.8.0 - 2026-12-13
+
+- A service is recognised from what it answers, not only from its port number. Each open port says
+  whether it was recognised from the reply, only guessed from the number, or answers differently
+  from what one expects there, with a warning for the last one. `--json` has `identified`.
+- A port that stays silent where a greeting was expected, or with no note of its own, is asked
+  for a web page, so a web server on port 21 is no longer called FTP. `--no-checks` turns this
+  off; printer ports 9100-9107 are never asked.
+- A MySQL greeting is shown as `MySQL <version>`.
+
 ## 0.7.1 - 2026-12-13
 
 - A network scan of 11 ports or fewer now asks every address for them: host discovery could skip a

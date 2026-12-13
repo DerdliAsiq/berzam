@@ -1,5 +1,5 @@
-use crate::lang::{self, Lang};
-use crate::scan::{Scan, State};
+use crate::lang::{self, Identity, Lang, Source};
+use crate::scan::{Finding, Scan, State};
 use crate::script::{Level, Note};
 use crate::tls::{self, Cert};
 use serde_json::json;
@@ -26,6 +26,28 @@ fn say(note: &Note, lang: Lang) -> String {
     }
 }
 
+fn recognise(f: &Finding) -> Identity {
+    lang::recognise(f.port, f.banner.as_deref(), f.http)
+}
+
+fn source_key(source: Source) -> &'static str {
+    match source {
+        Source::Reply => "source_reply",
+        Source::Guess => "source_guess",
+        Source::Different => "source_different",
+    }
+}
+
+/// Short explanation of what answers, or that we do not know it.
+fn explanation(id: Option<u16>, lang: Lang) -> &'static str {
+    match id {
+        Some(id) => lang
+            .port(id)
+            .map_or(lang.text("unknown_port"), |port| port.0),
+        None => lang.text("unknown_reply"),
+    }
+}
+
 fn state_key(state: State) -> &'static str {
     match state {
         State::Open => "open",
@@ -43,21 +65,31 @@ fn cell(text: &str, width: usize) -> String {
 pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>) -> String {
     let mut out = String::new();
     if !scan.found.is_empty() {
-        let mut rows = vec![["col_port", "col_state", "col_service", "col_explanation"]
-            .map(|k| lang.text(k).to_string())];
+        let mut rows = vec![[
+            "col_port",
+            "col_state",
+            "col_service",
+            "col_source",
+            "col_explanation",
+        ]
+        .map(|k| lang.text(k).to_string())];
         let mut banners = vec![None];
         let mut problems = vec![Vec::new()];
         let mut asides = vec![String::new()];
         let mut hosts = vec![lang.text("col_host").to_string()];
         for f in &scan.found {
-            let id = lang::identify(f.port, f.banner.as_deref());
+            let found = recognise(f);
+            // A closed or silent port has told us nothing, so there is no source.
+            let source = match f.state {
+                State::Open => lang.text(source_key(found.source)),
+                _ => "",
+            };
             rows.push([
                 format!("{}/tcp", f.port),
                 lang.text(state_key(f.state)).to_string(),
-                lang::service(id).unwrap_or("?").to_string(),
-                lang.port(id)
-                    .map_or(lang.text("unknown_port"), |p| p.0)
-                    .to_string(),
+                found.id.and_then(lang::service).unwrap_or("?").to_string(),
+                source.to_string(),
+                explanation(found.id, lang).to_string(),
             ]);
             let unread = f.state == State::Open
                 && f.banner.is_none()
@@ -71,6 +103,14 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
                 .and_then(|c| cert_problem(c, lang))
                 .into_iter()
                 .collect();
+            if found.source == Source::Different {
+                let usual = lang::service(f.port).unwrap_or("?");
+                under.push(
+                    lang.text("port_mismatch")
+                        .replace("{p}", &f.port.to_string())
+                        .replace("{e}", usual),
+                );
+            }
             under.extend(warnings.into_iter().map(|n| say(n, lang)));
             problems.push(under);
             asides.push(
@@ -85,17 +125,17 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
             hosts.push(f.ip.to_string());
         }
         let width = |i: usize| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0);
-        let widths = [width(0), width(1), width(2)];
+        let widths = [width(0), width(1), width(2), width(3)];
         let host_width = hosts.iter().map(|h| h.chars().count()).max().unwrap_or(0);
         let lines = rows.iter().zip(&banners).zip(&hosts);
         for (((row, banner), host), (aside, under)) in lines.zip(asides.iter().zip(&problems)) {
             if show_host {
                 out += &cell(host, host_width);
             }
-            for i in 0..3 {
+            for i in 0..4 {
                 out += &cell(&row[i], widths[i]);
             }
-            out += &row[3];
+            out += &row[4];
             if let Some(banner) = banner {
                 out += &format!("  [{banner}]");
             }
@@ -129,7 +169,7 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
     }
     let explainable = open
         .iter()
-        .map(|f| lang::identify(f.port, f.banner.as_deref()))
+        .filter_map(|f| recognise(f).id)
         .find(|&id| lang.port(id).is_some());
     if let Some(id) = explainable {
         out += &format!(
@@ -179,13 +219,18 @@ pub fn json(scan: &Scan, lang: Lang) -> String {
         .found
         .iter()
         .map(|f| {
-            let id = lang::identify(f.port, f.banner.as_deref());
+            let found = recognise(f);
             json!({
                 "ip": f.ip.to_string(),
                 "port": f.port,
                 "protocol": "tcp",
                 "state": state_key(f.state),
-                "service": lang::service(id),
+                "service": found.id.and_then(lang::service),
+                "identified": (f.state == State::Open).then_some(match found.source {
+                    Source::Reply => "reply",
+                    Source::Guess => "guess",
+                    Source::Different => "different",
+                }),
                 "banner": f.banner,
                 "cert": f.cert.as_ref().map(|c| json!({
                     "name": c.name,
@@ -207,7 +252,7 @@ pub fn json(scan: &Scan, lang: Lang) -> String {
                         &n.text
                     },
                 })).collect::<Vec<_>>(),
-                "explanation": lang.port(id).map(|p| p.0),
+                "explanation": found.id.and_then(|id| lang.port(id)).map(|p| p.0),
             })
         })
         .collect();

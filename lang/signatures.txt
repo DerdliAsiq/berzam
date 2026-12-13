@@ -1,13 +1,31 @@
+# What a server says about itself. Written by us from the protocols and from the
+# names programs give themselves; no other scanner's data.
+#
+# One line each: the usual port of the service, an equals sign, then text to look for
+# in the banner, in lower case. A leading ^ means the banner starts with it. The first
+# line that fits wins, so put the narrow ones first. Every port named here needs an
+# explanation in lang/*.txt. HTTP replies are recognised without this list.
 22=^ssh-
 3306=mariadb
+3306=^mysql 
 3306=mysql
 3306=caching_sha2_password
-5900=^rfb 0
-25=smtp
-21=ftp
-21=filezilla
+5900=^rfb 
+873=^@rsyncd:
+5672=^amqp
+6379=^-noauth
+6379=^-denied redis
+6379=^-err wrong number of arguments for 'get'
 110=^+ok
 143=^* ok
+143=^* preauth
+6667=*** looking up your hostname
+119=nntp
+25=smtp
+25=postfix
+25=sendmail
+21=ftp
+21=filezilla
 80=^http/
 80=nginx
 80=apache
@@ -15,3 +33,10 @@
 80=microsoft-iis
 80=lighttpd
 80=caddy
+80=openresty
+80=werkzeug
+80=gunicorn
+80=uvicorn
+80=kestrel
+80=jetty
+80=litespeed

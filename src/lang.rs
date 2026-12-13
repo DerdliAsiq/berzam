@@ -83,20 +83,97 @@ pub fn service(port: u16) -> Option<&'static str> {
     services().get(&port).copied()
 }
 
-/// The port whose explanation fits: what the banner says, else the port number.
-/// A port with its own explanation keeps it, unless the server plainly speaks SSH.
-pub fn identify(port: u16, banner: Option<&str>) -> u16 {
-    let Some(banner) = banner.map(str::to_ascii_lowercase) else {
-        return port;
+/// Where a port's name and explanation come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The reply says so.
+    Reply,
+    /// Only the port number: nothing was heard, or nothing that settles it.
+    Guess,
+    /// The reply is not what one expects on this port.
+    Different,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Identity {
+    /// The port whose name and explanation fit. None for a program we do not know.
+    pub id: Option<u16>,
+    pub source: Source,
+}
+
+const WEB: u16 = 80;
+
+/// Protocols where the server speaks first: the usual port, other ports for the same
+/// protocol, and how a first line may start. Anything else there is not that protocol.
+type Greeter = (u16, &'static [u16], &'static [&'static str]);
+const GREETERS: [Greeter; 7] = [
+    (21, &[990, 2121], &["220", "120", "421"]),
+    (22, &[2222], &["ssh-"]),
+    (25, &[465, 587], &["220", "421", "554"]),
+    (110, &[995], &["+ok", "-err"]),
+    (143, &[993], &["* ok", "* preauth", "* bye"]),
+    (3306, &[33060], &["mysql ", "5.5.5-", "host "]),
+    (5900, &[], &["rfb "]),
+];
+
+/// Ports where any web server is what one expects.
+const WEB_PORTS: [u16; 11] = [80, 81, 443, 3000, 5000, 8000, 8008, 8080, 8081, 8443, 8888];
+
+fn greeter(port: u16) -> Option<&'static Greeter> {
+    GREETERS
+        .iter()
+        .find(|(usual, others, _)| *usual == port || others.contains(&port))
+}
+
+/// The first signature the banner fits.
+fn signature(banner: &str) -> Option<u16> {
+    lines(SIGNATURES)
+        .filter_map(|(id, text)| Some((id.parse().ok()?, text)))
+        .find(|(_, text)| match text.strip_prefix('^') {
+            Some(start) => banner.starts_with(start),
+            None => banner.contains(text),
+        })
+        .map(|(id, _)| id)
+}
+
+/// What answers on `port`. `http` says the banner came in an HTTP reply.
+pub fn recognise(port: u16, banner: Option<&str>, http: bool) -> Identity {
+    let banner = banner.map(str::to_ascii_lowercase);
+    // A web server is one, whatever words its name has.
+    let said = if http {
+        Some(WEB)
+    } else {
+        banner.as_deref().and_then(signature)
     };
-    let found = lines(SIGNATURES).find(|(_, text)| match text.strip_prefix('^') {
-        Some(start) => banner.starts_with(start),
-        None => banner.contains(text),
-    });
-    match found.and_then(|(id, _)| id.parse().ok()) {
-        Some(id) if id == 22 || Lang("en").own(port).is_none() => id,
-        _ => port,
+    let found = |id, source| Identity {
+        id: Some(id),
+        source,
+    };
+    let own = Lang("en").own(port).is_some();
+    match (said, greeter(port)) {
+        (None, Some((_, _, starts))) => match &banner {
+            Some(line) if !starts.iter().any(|start| line.starts_with(start)) => Identity {
+                id: None,
+                source: Source::Different,
+            },
+            _ => found(port, Source::Guess),
+        },
+        (None, None) => found(port, Source::Guess),
+        (Some(said), Some(&(usual, ..))) if said == usual => found(port, Source::Reply),
+        (Some(said), Some(_)) => found(said, Source::Different),
+        (Some(said), None) if !own => found(said, Source::Reply),
+        (Some(WEB), None) if WEB_PORTS.contains(&port) => found(port, Source::Reply),
+        // Many services talk HTTP (Windows management, search databases): keep the name.
+        (Some(WEB), None) => found(port, Source::Guess),
+        (Some(said), None) if said == port => found(port, Source::Reply),
+        (Some(said), None) => found(said, Source::Different),
     }
+}
+
+/// Whether to send an HTTP request to a port that stayed silent: only where a greeting
+/// was expected or nothing is known. Never to printers, which print what they receive.
+pub fn may_ask_web(port: u16) -> bool {
+    !(9100..=9107).contains(&port) && (greeter(port).is_some() || Lang("en").own(port).is_none())
 }
 
 pub fn known_ports() -> Vec<u16> {
