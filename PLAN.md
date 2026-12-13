@@ -1,4 +1,4 @@
-# Berzam: analiz ve plan (v0.4 yazıldı)
+# Berzam: analiz ve plan (v0.5 yazıldı)
 
 ## Amaç
 
@@ -60,7 +60,7 @@ Ayrıntı için: berzam --explain 22 --lang tr
 - Yeni diller (topluluk katkısıyla)
 
 ### Sonraya bırakılanlar
-UDP taraması, işletim sistemi tespiti, betik/eklenti sistemi, grafik arayüz.
+UDP taraması, işletim sistemi tespiti, grafik arayüz. Sıralı hali için aşağıda "Yol haritası".
 
 ### v0.2 ölçümü (13.12.2026)
 
@@ -207,6 +207,18 @@ portun hepsi bulundu:
 v0.3 ile aynı düzeyde. berzam ayarlı nmap'ten hızlı **değil**. nmap bu ölçümde banner ve
 sertifika okumuyor.
 
+RustScan 2.4.1 ile karşılaştırma (aynı ağ; yalnız port bulur, banner okumaz). `c4500`:
+`berzam --concurrency 4500`, yani RustScan'in varsayılan eşzamanlılığı:
+
+| Senaryo | berzam (500) | berzam c4500 | RustScan (4500) |
+|---|---|---|---|
+| Temiz ağ | 1,9 sn | 1,9 sn | 1,9 sn |
+| 40 ms gecikme, %1 kayıp | 8,1 sn | 3,2 sn (bir turda 1 port kaçtı) | 3,5 sn |
+| Açık olmayan her port sessiz | 198 sn | 22,6 sn | 22,7 sn |
+
+Fark motor değil, varsayılan eşzamanlılık. Varsayılanı yükseltmek "Yol haritası" v0.6'da
+planlandı. Bedeli: zayıf cihazlara aynı anda daha çok bağlantı.
+
 ### Riskler
 
 - Yerel ağ dışında, 11 portun hepsine sessiz kalan cihaz atlanır. Bu yüzden atlanan sayı
@@ -217,7 +229,7 @@ sertifika okumuyor.
 
 TLS 1.2'den eski sürümler, STARTTLS (25, 587, 143), sertifika zinciri doğrulaması, `debian/` klasörü.
 
-## v0.5 planı: betik sistemi (START bekliyor)
+## v0.5: betik sistemi (yapıldı)
 
 ### Kararlar (13.12.2026)
 
@@ -254,17 +266,17 @@ Bizim metinler üç dildedir; kullanıcı betiğinin metni olduğu gibi, betiği
 
 ### Kontroller nerede çalışır
 
-- Portu açan bağlantı üzerinde, `scan::identify` içinde. Kontrolün sahiplendiği portta boş yere
-  selamlama beklemenin yerini alır; tarama bitince ayrı bir aşama yoktur (v0.4'teki yavaşlama
-  buradan gelmişti). Bir kontrolün tamamı tek `--timeout` ile sınırlıdır.
-- Rhai eşzamanlıdır: bağlantı `into_std()` ile devredilir ve betik `spawn_blocking` içinde çalışır.
-- Sayfa başlığı ayrı istek açmaz: var olan `HEAD` yerine tek `GET` gönderilir; `Server` başlığı ve
-  `<title>` boyutu sınırlı tek okumadan alınır (şifreli portlarda TLS bağlantısının içinde).
-- Bizim betikler metin değil anahtar verir (`warn("redis_no_auth")`); karşılığı `lang/*.txt`
-  dosyalarındadır ve `every_language_is_complete` testi bunları da kapsar.
-- Redis'e yalnız `PING` gönderilir, `AUTH` veya `INFO` gönderilmez. `+PONG`: parola yok.
-  `-NOAUTH`: parola var. `-DENIED` (korumalı kip): "parolasız" sayılmaz; metin Redis belgesinden
-  doğrulanacak.
+- `scan::probe` içinde, selamlama okumasıyla **aynı anda**, kendi bağlantısından. Tarama bitince
+  ayrı bir aşama yoktur; her kontrol tek `--timeout` ile sınırlıdır.
+- İlk plandan sapma: betik portu açan bağlantıyı devralmıyor. İkinci bağlantı selamlamayı
+  bozmuyor (FTP ve kullanıcı betikleri için gerekli) ve ek bekleme getirmiyor; bedeli kontrol
+  edilen porta bir bağlantı daha açılması.
+- Sayfa başlığı betik değil, Rust kodu: `HEAD` yerine `GET` gönderilir (şifreli portlarda TLS
+  içinde). "Bizim kontroller de .rhai dosyasıdır" sözü Redis, FTP ve SMB için geçerli.
+- Betikler TLS konuşamaz. `http_get` yerine `recv_line`, `recv_bytes` ve `hex` eklendi.
+- Bizim betikler metin değil anahtar verir; karşılığı `lang/*.txt` dosyalarındadır.
+- Redis'e yalnız `PING` gönderilir. `-DENIED` (korumalı kip) Redis belgesinden doğrulandı;
+  `-NOAUTH` metni okunan sayfalarda geçmiyordu ve gerçek bir Redis'le denenmedi.
 
 ### Güvenlik
 
@@ -299,6 +311,92 @@ Bizim metinler üç dildedir; kullanıcı betiğinin metni olduğu gibi, betiği
 Betik kategorileri ve ad kalıpları, betik indirme deposu, zafiyet ve parola deneme betikleri,
 Nmap NSE uyumluluğu.
 
+### v0.5 sonucu (13.12.2026)
+
+- 54 test geçiyor (SYN dahil). Kapalı alan testleri sınırsız motorda düştü, sınırlı motorda geçti.
+- `bench/lab.py` (65.535 port): temiz ağ 1,9 sn (`--syn` 9,9), kayıplı ağ 8,1 sn (10,0),
+  güvenlik duvarlı cihaz 198 sn (16,4). v0.4 ile aynı; on portun hepsi her taramada bulundu.
+- Dört kontrol sahte sunuculara karşı denendi. **Gerçek Redis, FTP ve Samba/Windows ile
+  denenmedi** (bu bilgisayarda hiçbiri kurulu değil).
+- Kontrollerin süresi: üç sessiz portta (21, 445, 6379) `--no-checks` ile 1,50 sn, varsayılanla
+  1,53 sn. `bench/lab.py` bu portları açmıyor.
+- Sayfa başlığı yalnız `2xx` cevabından alınır: yönlendirme ve hata sayfasının başlığı cihazın adı
+  değildir.
+- Çalışma bağımlılığı ağacı 81'den 97 satıra çıktı; `aws-lc-rs` yok. Dolaylı paketlerin Debian
+  karşılığı kontrol edilmedi.
+- SMB isteğinde `ClientGuid` sıfır. MS-SMB2 "istemcinin ürettiği bir GUID" diyor, sıfır olamayacağını
+  söylemiyor; gerçek sunucuda denenmeli.
+
+## Yol haritası (v0.6 – 1.0)
+
+13.12.2026'da "sonraki özellikleri sormadan planla" isteğiyle yazıldı. Buradaki seçimler
+**önerilen kararlardır**, istediğin an değiştirilebilir. Her sürüm yine ayrı ayrıntılanır ve kodu
+**START** ile başlar.
+
+Sıranın gerekçesi: Kali çakışmaya bakıyor, bizim farkımız açıklama. Önce hız açığı kapanır (ilk
+itiraz o olur), sonra yeni başlayanın "peki ne yapayım?" sorusu cevaplanır.
+
+### v0.6: hız ve güvenilirlik
+
+- Eşzamanlılık varsayılanı yükseltilir, açık dosya sınırı izin verilen en yükseğe çıkarılır. Sayı
+  ölçümle seçilir: 1000, 2000 ve 4500 denenir, kayıplı ağda hiç port kaçırmayan en hızlısı alınır.
+- Sessiz portlar bir kez daha denenir; zaman aşımı ölçülen bağlantı süresine göre ayarlanır.
+- Selamlama bekleme süresi bağlantı zaman aşımından ayrılır (alt sınır 500 ms). Bedeli: çok geç
+  selamlayan servisin adı kaçabilir; `--timeout` yükseltilince uzar.
+- `--syn` saniyedeki paket sayısını kayba göre kendisi ayarlar.
+- Banner, sayfa başlığı, sertifika, ARP ve betik girdileri için bozuk veri (fuzz) testleri.
+- **Bitti sayılır:** `bench/lab.py` üç senaryoda on portun hepsini bulur; hedef temiz ağda 1 sn,
+  güvenlik duvarlı cihazda 25 sn altı, kayıplı ağda 4 sn altı.
+
+### v0.7: "peki ne yapayım?"
+
+- Her uyarının altında bir eylem satırı, üç dilde ("Redis ayarında parola belirle"). `--explain`
+  çıktısına "bu port açıksa ne yapmalı" bölümü.
+- `--my-network`: bulunduğun yerel ağı kendisi bulup tarar; hedefsiz çalıştırınca bunu önerir.
+- Sonucu dosyaya rapor olarak yazma (tek HTML sayfası, dış bağlantısız).
+- İki taramayı karşılaştırma: "geçen seferden beri yeni açılan port" (`--save`, `--compare`).
+- Renkli çıktı (`NO_COLOR` saygı görür), taramada ilerleme göstergesi.
+- `--list-checks` ve tek kontrolü kapatma (`--skip-check ad`).
+
+### v0.8: daha çok kontrol
+
+Hepsi yalnız bilgi toplar; parola denemesi ve sömürü yok. Kendiliğinden çalışma kuralı: parola
+göndermeyen ve veri değiştirmeyen kontroller.
+
+- Telnet açık uyarısı, SMBv1 açık mı, VNC parolasız mı, RDP ağ düzeyinde doğrulama kapalı mı.
+- Veritabanı ve servisler: MongoDB, Elasticsearch, memcached, Docker API (2375), MQTT anonim.
+- Yönetim panelinin şifresiz HTTP'den sunulması; SSH'ta eski algoritmalar.
+- SNMP `public` denemesi varsayılan parola denemesi sayılır: yalnız `--script` ile.
+- Betik klasörü (`--script-dir`) ve betiklere TLS bağlantısı.
+
+### v0.9: ağ kapsamı
+
+- Az sayıda UDP portu: DNS, NTP, SNMP, mDNS, SSDP, NetBIOS (ev cihazlarının çoğu buradan görünür).
+- Cihaz adı (ters DNS, mDNS, NetBIOS) ve üretici adı (Debian'ın `ieee-data` paketi varsa oradan).
+- STARTTLS (25, 587, 143) ve 1.2'den eski TLS'in uyarılması.
+- IPv6 için SYN taraması.
+- Güvenlik duvarı sınaması, varsayılan kapalı ve yalnız `--syn` ile: `--source-port` ve
+  `--fragment`. İkisi de yalnız kendi paketlerimizi değiştirir.
+
+### v0.10: Kali hazırlığı
+
+- `debian/` klasörü, internetsiz derleme, dolaylı bağımlılıkların ve `rustc` sürümünün Debian'la
+  uyumu. man sayfası, kabuk tamamlamaları.
+- GitHub'da otomatik test, lisans denetimi, `SECURITY.md`.
+- `--help` ve hata metinlerinin Türkçe ve Azerbaycancası.
+
+### 1.0 ve başvuru
+
+Ölçütler: kararlı komutlar ve JSON biçimi, üç dilin ana dil incelemesinden geçmiş olması,
+çalışan Debian paketi, fuzz testlerinde bilinen çökme olmaması, ad için marka araması. Sonra
+bugs.kali.org'da tek başvuru.
+
+### Yapılmayacaklar
+
+Sömürü ve parola deneme, sahte kaynak adres (decoy), Nmap betikleriyle uyumluluk, Nmap veri
+dosyaları. İşletim sistemi tespiti
+ve grafik arayüz 1.0 sonrasına kalır.
+
 ## Teknik tercihler
 
 - `tokio` (eşzamanlı tarama), `clap` (komut satırı), `serde_json` (JSON çıktısı)
@@ -311,7 +409,8 @@ Nmap NSE uyumluluğu.
 Aynı makine, aynı yerel ağ hedefi, 65.535 port. RustScan ve `nmap -T4` ile karşılaştırılır.
 Süreyle birlikte **bulunan açık port sayısı** da karşılaştırılır. Port kaçıran hızlı tarama başarı sayılmaz.
 
-Tekrarlanabilir ölçüm (RustScan henüz dahil değil): `bench/lab.py`, çalıştırma komutu dosyanın başında.
+Tekrarlanabilir ölçüm: `bench/lab.py`, çalıştırma komutu dosyanın başında; `--rustscan <yol>` ile
+RustScan de ölçülür.
 
 ## Test
 

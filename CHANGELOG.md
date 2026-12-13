@@ -2,6 +2,15 @@
 
 Versions are `MAJOR.MINOR.PATCH`. Before 1.0, MINOR adds features and PATCH only fixes bugs.
 
+## 0.5.0 - 2026-12-13
+
+- Checks run against open ports by default: does Redis ask for a password, does FTP allow an
+  anonymous login (**one login is tried**), is SMB signing required, what is the web page called.
+  `--no-checks` turns them off.
+- Your own checks in Rhai with `--script`, in a closed environment. See `scripts/README.md`.
+- MySQL greetings show only the version.
+- New dependency: `rhai`.
+
 ## 0.4.0 - 2026-12-13
 
 - Open TLS ports: the certificate is read; the table warns if it has expired or expires within

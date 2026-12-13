@@ -101,6 +101,8 @@ async fn scans_local_listeners() {
         keep_all: false,
         banners: true,
         sni: None,
+        scripts: &[],
+        titles: false,
     };
     let result = scan::scan(&[LOCAL], &[open, closed], &opts).await;
     assert_eq!(
@@ -118,6 +120,8 @@ async fn scans_local_listeners() {
             keep_all: true,
             banners: true,
             sni: None,
+            scripts: &[],
+            titles: false,
             ..opts
         },
     )
@@ -133,6 +137,7 @@ fn output_explains_in_the_chosen_language() {
         state: scan::State::Open,
         banner: Some("OpenSSH".into()),
         cert: None,
+        notes: Vec::new(),
     }];
     let result = scan::Scan {
         found,
@@ -214,6 +219,7 @@ fn output_uses_the_banner_and_suggests_a_full_scan() {
         state: scan::State::Open,
         banner: Some("SSH-2.0-OpenSSH".into()),
         cert: None,
+        notes: Vec::new(),
     }];
     let result = scan::Scan {
         found,
@@ -259,6 +265,8 @@ async fn syn_scans_local_listeners() {
         keep_all: true,
         banners: true,
         sni: None,
+        scripts: &[],
+        titles: false,
     };
     let result = scan::scan_syn(&[Ipv4Addr::LOCALHOST], &[open, closed], &opts, 1000)
         .await
@@ -297,6 +305,7 @@ fn finding(port: u16, state: scan::State, banner: Option<&str>) -> scan::Finding
         state,
         banner: banner.map(Into::into),
         cert: None,
+        notes: Vec::new(),
     }
 }
 
@@ -354,6 +363,8 @@ fn long_scans_are_announced() {
         keep_all: false,
         banners: true,
         sni: None,
+        scripts: &[],
+        titles: false,
     };
     assert_eq!(scan::worst_case(1083, &opts), Duration::from_millis(4500));
     let all = scan::worst_case(65535, &opts);
@@ -526,7 +537,7 @@ async fn tls_server_on(
             };
             let _ = tls.read(&mut [0u8; 256]).await;
             let _ = tls
-                .write_all(b"HTTP/1.1 200 OK\r\nServer: test/1\r\n\r\n")
+                .write_all(b"HTTP/1.1 200 OK\r\nServer: test/1\r\n\r\n<title>Panel</title>")
                 .await;
             let _ = tls.shutdown().await;
         }
@@ -592,6 +603,8 @@ fn quick() -> scan::Options {
         keep_all: false,
         banners: true,
         sni: None,
+        scripts: &[],
+        titles: false,
     }
 }
 
@@ -616,9 +629,14 @@ async fn a_scan_reads_certificates() {
         println!("SKIPPED: port 8443 is taken");
         return;
     }
-    let result = scan::scan(&local(), &[8443], &quick()).await;
+    let opts = scan::Options {
+        titles: true,
+        ..quick()
+    };
+    let result = scan::scan(&local(), &[8443], &opts).await;
     assert!(result.found[0].cert.is_some());
     assert_eq!(result.found[0].banner.as_deref(), Some("test/1"));
+    assert_eq!(result.found[0].notes[0].text, "Panel");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -665,4 +683,98 @@ async fn discovery_does_not_wait_for_greetings() {
     assert_eq!(discovery::find(&local(), &opts, None).await, local());
     let took = started.elapsed();
     assert!(took < opts.timeout / 2, "waited {took:?}");
+}
+
+/// A web server that reports what it was asked and then leaves the connection open.
+fn web_server(port: u16) -> Option<std::sync::mpsc::Receiver<String>> {
+    let listener = TcpListener::bind(("127.0.0.1", port)).ok()?;
+    let (asked, requests) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for mut c in listener.incoming().flatten() {
+            let mut buf = [0u8; 256];
+            let n = std::io::Read::read(&mut c, &mut buf).unwrap_or(0);
+            let _ = asked.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nServer: web/2\r\n\r\n<html><head>");
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = c.write_all(b"<TITLE lang=tr>\n  Modem   y\xc3\xb6netim\x1b\n paneli </Title>");
+            held.push(c);
+        }
+    });
+    Some(requests)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn web_pages_are_named_by_their_title() {
+    let Some(requests) = web_server(8888) else {
+        println!("SKIPPED: port 8888 is taken");
+        return;
+    };
+    let opts = scan::Options {
+        titles: true,
+        ..quick()
+    };
+    let started = std::time::Instant::now();
+    let result = scan::scan(&local(), &[8888], &opts).await;
+    assert!(
+        started.elapsed() < opts.timeout,
+        "the title was not the end"
+    );
+    assert!(requests.recv().unwrap().starts_with("GET / "));
+    assert_eq!(result.found[0].banner.as_deref(), Some("web/2"));
+    let note = &result.found[0].notes[0];
+    assert_eq!(note.text, "Modem yönetim paneli");
+    assert_eq!(note.level, berzam::script::Level::Quote);
+
+    let result = scan::scan(&local(), &[8888], &quick()).await;
+    assert!(requests.recv().unwrap().starts_with("HEAD / "));
+    assert!(result.found[0].notes.is_empty());
+}
+
+#[test]
+fn a_mysql_greeting_shows_only_the_version() {
+    // Length, sequence 0, protocol 10, version, then binary fields.
+    let greeting = |version: &str| {
+        let mut body = vec![10u8];
+        body.extend_from_slice(version.as_bytes());
+        body.extend_from_slice(b"\0\x08\0\0\0abcdefgh\0\xff\xf7\x21\x02\0");
+        let mut packet = vec![body.len() as u8, 0, 0, 0];
+        packet.extend(body);
+        packet
+    };
+    for version in ["8.0.36", "5.5.5-10.11.2-MariaDB"] {
+        assert_eq!(
+            scan::banner_from(&greeting(version)).as_deref(),
+            Some(version)
+        );
+    }
+    // Text that merely has a line break in the same place is left alone.
+    assert_eq!(scan::banner_from(b"220 \nready").as_deref(), Some("220"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redirect_or_error_page_does_not_name_the_device() {
+    let Ok(listener) = TcpListener::bind("127.0.0.1:3000") else {
+        println!("SKIPPED: port 3000 is taken");
+        return;
+    };
+    std::thread::spawn(move || {
+        for mut c in listener.incoming().flatten() {
+            let _ = std::io::Read::read(&mut c, &mut [0u8; 256]);
+            let _ = c.write_all(
+                b"HTTP/1.1 301 Moved Permanently\r\nServer: web/3\r\n\r\n<title>301 Moved Permanently</title>",
+            );
+        }
+    });
+    let opts = scan::Options {
+        titles: true,
+        ..quick()
+    };
+    let result = scan::scan(&local(), &[3000], &opts).await;
+    assert_eq!(result.found[0].banner.as_deref(), Some("web/3"));
+    assert!(
+        result.found[0].notes.is_empty(),
+        "{:?}",
+        result.found[0].notes
+    );
 }

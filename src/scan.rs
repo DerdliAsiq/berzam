@@ -1,12 +1,13 @@
+use crate::script::{self, Level, Note, Script};
 use crate::syn;
 use crate::tls;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout, Instant};
+use tokio::time::{sleep, timeout, timeout_at, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -22,6 +23,8 @@ pub struct Finding {
     pub state: State,
     pub banner: Option<String>,
     pub cert: Option<crate::tls::Cert>,
+    /// What the checks found out.
+    pub notes: Vec<Note>,
 }
 
 #[derive(Debug, Default)]
@@ -43,6 +46,10 @@ pub struct Options {
     pub banners: bool,
     /// The scanned host name, sent in TLS handshakes.
     pub sni: Option<&'static str>,
+    /// Checks to run against the open ports they are for.
+    pub scripts: &'static [Script],
+    /// Also ask web servers for their page title.
+    pub titles: bool,
 }
 
 /// Ports where the server waits for the client to speak first, in plain HTTP.
@@ -51,6 +58,7 @@ const HTTP_PORTS: [u16; 8] = [80, 81, 3000, 5000, 8000, 8008, 8080, 8888];
 /// One printable line from what the server sent. The bytes are untrusted:
 /// control and text-direction characters must never reach the terminal.
 pub fn banner_from(bytes: &[u8]) -> Option<String> {
+    let bytes = mysql_version(bytes).unwrap_or(bytes);
     let text = String::from_utf8_lossy(bytes);
     let mut lines = text.lines().map(clean).filter(|l| !l.is_empty());
     let first = lines.next()?;
@@ -65,6 +73,16 @@ pub fn banner_from(bytes: &[u8]) -> Option<String> {
         }
     }
     Some(first)
+}
+
+/// A MySQL greeting is binary: length, sequence 0, protocol 10, then the version
+/// ending in a zero byte. Without this the fields after it show up as noise.
+fn mysql_version(bytes: &[u8]) -> Option<&[u8]> {
+    let [_, _, _, 0, 10, rest @ ..] = bytes else {
+        return None;
+    };
+    let version = &rest[..rest.iter().position(|&b| b == 0)?];
+    version.first()?.is_ascii_digit().then_some(version)
 }
 
 pub(crate) fn clean(line: &str) -> String {
@@ -92,36 +110,122 @@ impl Scan {
     }
 }
 
-async fn read_banner(stream: &mut TcpStream, port: u16, wait: Duration) -> Option<String> {
-    let exchange = async {
-        if HTTP_PORTS.contains(&port) {
-            stream.write_all(b"HEAD / HTTP/1.0\r\n\r\n").await.ok()?;
+/// What a server says about itself.
+#[derive(Debug, Default)]
+pub struct Web {
+    pub banner: Option<String>,
+    /// The title of a web server's front page.
+    pub title: Option<String>,
+}
+
+/// Most bytes of a page read in search of its title.
+const PAGE_LIMIT: usize = 8192;
+
+/// Position of `needle`, ignoring ASCII case.
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle))
+}
+
+/// The page is untrusted: the title is cleaned like a banner.
+fn html_title(page: &[u8]) -> Option<String> {
+    let tag = &page[find(page, b"<title")?..];
+    let inside = &tag[tag.iter().position(|&b| b == b'>')? + 1..];
+    let text = String::from_utf8_lossy(&inside[..find(inside, b"</title")?]);
+    let words: Vec<_> = text.split_whitespace().collect();
+    Some(clean(&words.join(" "))).filter(|t| !t.is_empty())
+}
+
+/// Whether the status line says 2xx.
+fn succeeded(page: &[u8]) -> bool {
+    page.starts_with(b"HTTP/")
+        && page.split(|&b| b == b' ').nth(1).and_then(|s| s.first()) == Some(&b'2')
+}
+
+/// Asks a web server who it is and, with `title`, what its front page is called.
+/// Whatever arrived before the deadline counts.
+pub(crate) async fn ask_http<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    title: bool,
+    deadline: Instant,
+) -> Web {
+    let method = if title { "GET" } else { "HEAD" };
+    let request = format!("{method} / HTTP/1.0\r\n\r\n");
+    let sent = timeout_at(deadline, stream.write_all(request.as_bytes())).await;
+    if !matches!(sent, Ok(Ok(()))) {
+        return Web::default();
+    }
+    let mut page = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while page.len() < PAGE_LIMIT {
+        match timeout_at(deadline, stream.read(&mut chunk)).await {
+            Ok(Ok(n)) if n > 0 => page.extend_from_slice(&chunk[..n]),
+            _ => break,
         }
+        let not_http = page.len() >= 5 && !page.starts_with(b"HTTP/");
+        if !title || not_http || find(&page, b"</title").is_some() {
+            break;
+        }
+    }
+    // Only the headers name the server, whatever the page itself says.
+    let head = find(&page, b"\r\n\r\n").map_or(&page[..], |end| &page[..end]);
+    Web {
+        banner: banner_from(head),
+        // A redirect or error page is titled after the error, not after the device.
+        title: (title && succeeded(&page))
+            .then(|| html_title(&page))
+            .flatten(),
+    }
+}
+
+async fn read_banner(stream: &mut TcpStream, port: u16, title: bool, wait: Duration) -> Web {
+    if HTTP_PORTS.contains(&port) {
+        return ask_http(stream, title, Instant::now() + wait).await;
+    }
+    let exchange = async {
         let mut buf = [0u8; 512];
         let n = stream.read(&mut buf).await.ok()?;
         banner_from(&buf[..n])
     };
-    timeout(wait, exchange).await.ok().flatten()
+    Web {
+        banner: timeout(wait, exchange).await.ok().flatten(),
+        title: None,
+    }
+}
+
+fn heard(finding: &mut Finding, web: Web) {
+    finding.banner = web.banner;
+    if let Some(title) = web.title {
+        finding.notes.push(Note {
+            script: "http-title".into(),
+            builtin: true,
+            level: Level::Quote,
+            text: title,
+        });
+    }
 }
 
 /// What the open port says about itself. Takes at most one `opts.timeout`.
 async fn identify(mut stream: TcpStream, finding: &mut Finding, opts: Options) {
     let port = finding.port;
     if !tls::PORTS.contains(&port) {
-        finding.banner = read_banner(&mut stream, port, opts.timeout).await;
+        let web = read_banner(&mut stream, port, opts.titles, opts.timeout).await;
+        heard(finding, web);
         return;
     }
     // In TLS the client speaks first: waiting for a greeting would be time lost.
     let deadline = Instant::now() + opts.timeout;
-    let http = tls::HTTPS_PORTS.contains(&port);
-    if let Some((cert, banner)) = tls::read_on(stream, opts.sni, http, opts.timeout).await {
+    let ask = tls::HTTPS_PORTS.contains(&port).then_some(opts.titles);
+    if let Some((cert, web)) = tls::read_on(stream, opts.sni, ask, opts.timeout).await {
         finding.cert = Some(cert);
-        finding.banner = banner;
+        heard(finding, web);
     } else if let Some(left) = deadline.checked_duration_since(Instant::now()) {
         // Refused at once, so it may not be TLS at all (SSH on 443): ask again, plainly.
         let addr = SocketAddr::new(finding.ip, port);
         if let Ok(Ok(mut again)) = timeout(left, TcpStream::connect(addr)).await {
-            finding.banner = read_banner(&mut again, port, left).await;
+            let web = read_banner(&mut again, port, opts.titles, left).await;
+            heard(finding, web);
         }
     }
 }
@@ -133,6 +237,7 @@ async fn probe(addr: SocketAddr, opts: Options) -> Finding {
         state: State::Filtered,
         banner: None,
         cert: None,
+        notes: Vec::new(),
     };
     // shortcut: one attempt per silent port, add --retries if slow networks lose ports.
     for _ in 0..50 {
@@ -144,7 +249,10 @@ async fn probe(addr: SocketAddr, opts: Options) -> Finding {
                 } else {
                     finding.state = State::Open;
                     if opts.banners {
-                        identify(stream, &mut finding, opts).await;
+                        let checks = script::run(opts.scripts, addr, opts.timeout);
+                        let ((), notes) =
+                            tokio::join!(identify(stream, &mut finding, opts), checks);
+                        finding.notes.extend(notes);
                     }
                 }
             }
@@ -192,6 +300,7 @@ pub async fn scan_syn(
             state,
             banner: None,
             cert: None,
+            notes: Vec::new(),
         };
         if state != State::Open {
             result.add(finding, opts.keep_all);
@@ -208,6 +317,7 @@ pub async fn scan_syn(
             Finding {
                 banner: seen.banner,
                 cert: seen.cert,
+                notes: seen.notes,
                 ..finding
             }
         });

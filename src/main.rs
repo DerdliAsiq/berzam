@@ -1,8 +1,9 @@
 use berzam::lang::{self, Lang};
-use berzam::{discovery, output, parse, scan, tls};
+use berzam::{discovery, output, parse, scan, script, tls};
 use clap::Parser;
 use std::io::{ErrorKind, Write};
 use std::net::{IpAddr, Ipv4Addr};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -24,6 +25,12 @@ struct Args {
     /// In a network, scan every address, also those that show no sign of life
     #[arg(long)]
     all_hosts: bool,
+    /// Also run your own check script (may be given more than once)
+    #[arg(long, value_name = "FILE")]
+    script: Vec<PathBuf>,
+    /// No built-in checks and no web page titles
+    #[arg(long)]
+    no_checks: bool,
     /// Half open (SYN) scan. Needs root or CAP_NET_RAW, else scans normally
     #[arg(long)]
     syn: bool,
@@ -130,12 +137,29 @@ async fn main() -> ExitCode {
         return fail("bad_target");
     };
 
+    let mut scripts = if args.no_checks {
+        Vec::new()
+    } else {
+        script::builtins()
+    };
+    for path in &args.script {
+        match script::load(path) {
+            Ok(script) => scripts.push(script),
+            Err(error) => {
+                eprintln!("{}: {}: {error}", lang.text("bad_script"), path.display());
+                return ExitCode::from(2);
+            }
+        }
+    }
+
     let mut opts = scan::Options {
         timeout: Duration::from_millis(args.timeout),
         concurrency: (args.concurrency as usize)
             .min(file_limit().map_or(500, |n| n.saturating_sub(64))),
         keep_all: false,
         banners: true,
+        scripts: scripts.leak(),
+        titles: !args.no_checks,
         // A name, unlike an address, is something the server can choose a certificate by.
         // shortcut: leaked once per run; the program exits afterwards.
         sni: (!target.contains('/') && target.parse::<IpAddr>().is_err())

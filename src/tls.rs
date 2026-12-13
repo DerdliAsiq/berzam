@@ -1,6 +1,6 @@
 //! Reads the certificate of a TLS port. It is read, never trusted.
 
-use crate::scan::{banner_from, clean};
+use crate::scan::{ask_http, clean, Web};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -8,10 +8,8 @@ use rustls::{ClientConfig, DigitallySignedStruct, Error, SignatureScheme};
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{timeout, timeout_at, Instant};
-use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 use x509_parser::prelude::{FromDer, GeneralName, X509Certificate, X509Name};
 
@@ -125,13 +123,6 @@ fn parse(der: &[u8], version: String) -> Option<Cert> {
     })
 }
 
-async fn server_header(tls: &mut TlsStream<TcpStream>) -> Option<String> {
-    tls.write_all(b"HEAD / HTTP/1.0\r\n\r\n").await.ok()?;
-    let mut buf = [0u8; 512];
-    let n = tls.read(&mut buf).await.ok()?;
-    banner_from(&buf[..n])
-}
-
 /// The certificate and, for HTTPS, the server's name. None if there is no handshake.
 pub async fn read(
     addr: SocketAddr,
@@ -140,16 +131,18 @@ pub async fn read(
     wait: Duration,
 ) -> Option<(Cert, Option<String>)> {
     let tcp = timeout(wait, TcpStream::connect(addr)).await.ok()?.ok()?;
-    read_on(tcp, server_name, http, wait).await
+    let (cert, web) = read_on(tcp, server_name, http.then_some(false), wait).await?;
+    Some((cert, web.banner))
 }
 
-/// The same on an open connection. `wait` covers the handshake and the request.
+/// The same on an open connection. `ask` is for HTTPS: whether to ask for the page
+/// title too. `wait` covers the handshake and the request.
 pub async fn read_on(
     tcp: TcpStream,
     server_name: Option<&str>,
-    http: bool,
+    ask: Option<bool>,
     wait: Duration,
-) -> Option<(Cert, Option<String>)> {
+) -> Option<(Cert, Web)> {
     let deadline = Instant::now() + wait;
     // A host name is sent along (SNI); for an IP address nothing is.
     let name = match server_name.and_then(|n| ServerName::try_from(n.to_string()).ok()) {
@@ -163,13 +156,9 @@ pub async fn read_on(
     let (_, session) = tls.get_ref();
     let version = format!("{:?}", session.protocol_version()?);
     let cert = parse(session.peer_certificates()?.first()?, version)?;
-    let banner = if http {
-        timeout_at(deadline, server_header(&mut tls))
-            .await
-            .ok()
-            .flatten()
-    } else {
-        None
+    let web = match ask {
+        Some(title) => ask_http(&mut tls, title, deadline).await,
+        None => Web::default(),
     };
-    Some((cert, banner))
+    Some((cert, web))
 }

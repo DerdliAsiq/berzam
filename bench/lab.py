@@ -10,6 +10,8 @@ only 10.9.0.0/24 inside the new namespaces is scanned. Each scan runs 3 times. A
 """
 import json, socket, statistics, subprocess, sys, time
 BERZAM, TARGET = sys.argv[1], "10.9.0.2"
+# Optional comparison: --rustscan /path/to/rustscan (port discovery only, no banners).
+RUSTSCAN = sys.argv[sys.argv.index("--rustscan") + 1] if "--rustscan" in sys.argv else None
 REPEAT = 3
 def sh(cmd): return subprocess.run(cmd, shell=True, capture_output=True, text=True)
 server = '''
@@ -37,6 +39,10 @@ try:
         assert r.returncode == 0, (args, r.stderr)
         if args.startswith("nmap"):
             found = {int(l.split("/")[0]) for l in r.stdout.splitlines() if "/tcp" in l and " open " in l}
+        elif RUSTSCAN and args.startswith(RUSTSCAN):
+            # Greppable output: "10.9.0.2 -> [22,80]", nothing at all if no port is open.
+            listed = r.stdout.partition("[")[2].partition("]")[0]
+            found = {int(port) for port in listed.split(",") if port}
         else:
             found = {p["port"] for p in json.loads(r.stdout)["ports"] if p["state"] == "open"}
             # A silent fall back to the connect scan would make the --syn numbers lies.
@@ -61,6 +67,8 @@ try:
             run("berzam --syn", full + " --syn")
             run("nmap -T4", nmap + " -T4")
             run("nmap ayarli", nmap + " --min-rate 10000 --max-retries 1")
+            if RUSTSCAN:
+                run("rustscan", f"{RUSTSCAN} -a {TARGET} -r 1-65535 -g -n")
         all_runs("temiz ag")
         assert sh(n + "tc qdisc add dev v1 root netem delay 20ms loss 1%").returncode == 0
         sh("tc qdisc add dev v0 root netem delay 20ms")

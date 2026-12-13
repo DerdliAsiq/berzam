@@ -11,6 +11,8 @@ cargo build --release
 ./target/release/berzam 192.168.1.0/24 -p 22,80,443 --lang az
 ./target/release/berzam --explain 3389 --lang tr
 ./target/release/berzam 192.168.1.0/24 --all-hosts
+./target/release/berzam 192.168.1.10 --no-checks
+./target/release/berzam 192.168.1.10 --script mysmtp.rhai
 sudo ./target/release/berzam 192.168.1.1 -p 1-65535 --syn
 ```
 
@@ -24,6 +26,20 @@ sudo ./target/release/berzam 192.168.1.1 -p 1-65535 --syn
 root or `CAP_NET_RAW`; without it Berzam says so and scans normally. It pays off on
 hosts whose firewall drops packets. On a quiet local network the normal scan is faster.
 
+## Checks
+
+On some open ports Berzam asks one more question and tells you if something is wrong:
+
+| Port | Check |
+|---|---|
+| 21 | FTP: is anonymous login allowed? **One login is tried and appears in the server's log** |
+| 445 | SMB: is message signing required? |
+| 6379 | Redis: is a password asked? Only `PING` is sent |
+| web ports | The front page's title |
+
+They run by default; `--no-checks` turns them off. To write your own, see
+[scripts/README.md](scripts/README.md).
+
 ## Certificates
 
 On open TLS ports (443, 993, 8443 and others) the certificate is read, not verified. The table
@@ -36,7 +52,7 @@ For more than one address, Berzam first tries a few common ports. An address tha
 nor appears in the local ARP table is skipped, and the number skipped is printed. Outside the local
 network this can miss a device behind a strict firewall: use `--all-hosts`.
 
-## Limits of version 0.4
+## Limits of version 0.5
 
 - No UDP or operating system detection. SYN scan is IPv4 only.
 - After a SYN scan, open ports get one full connection to read the banner.

@@ -75,6 +75,7 @@ fn syn_answers(ips: &[IpAddr], opts: &Options, rate: u32) -> Option<Vec<Finding>
                 state,
                 banner: None,
                 cert: None,
+                notes: Vec::new(),
             })
             .collect(),
     )

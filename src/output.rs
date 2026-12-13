@@ -1,5 +1,6 @@
 use crate::lang::{self, Lang};
 use crate::scan::{Scan, State};
+use crate::script::{Level, Note};
 use crate::tls::{self, Cert};
 use serde_json::json;
 use std::time::Duration;
@@ -13,6 +14,15 @@ fn cert_problem(cert: &Cert, lang: Lang) -> Option<String> {
                 .replace("{d}", &cert.days_left.to_string()),
         ),
         _ => None,
+    }
+}
+
+/// A finding as the user reads it. Our scripts give keys; a user's script gives text.
+fn say(note: &Note, lang: Lang) -> String {
+    match (note.builtin, note.level) {
+        (false, _) => format!("{}: {}", note.script, note.text),
+        (true, Level::Quote) => format!("«{}»", note.text),
+        (true, _) => lang.text(&note.text).to_string(),
     }
 }
 
@@ -36,7 +46,8 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
         let mut rows = vec![["col_port", "col_state", "col_service", "col_explanation"]
             .map(|k| lang.text(k).to_string())];
         let mut banners = vec![None];
-        let mut problems = vec![None];
+        let mut problems = vec![Vec::new()];
+        let mut asides = vec![String::new()];
         let mut hosts = vec![lang.text("col_host").to_string()];
         for f in &scan.found {
             let id = lang::identify(f.port, f.banner.as_deref());
@@ -52,7 +63,21 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
                 && f.banner.is_none()
                 && f.cert.is_none()
                 && tls::PORTS.contains(&f.port);
-            problems.push(f.cert.as_ref().and_then(|c| cert_problem(c, lang)));
+            let (warnings, rest): (Vec<&Note>, Vec<&Note>) =
+                f.notes.iter().partition(|n| n.level == Level::Warn);
+            let mut under: Vec<String> = f
+                .cert
+                .as_ref()
+                .and_then(|c| cert_problem(c, lang))
+                .into_iter()
+                .collect();
+            under.extend(warnings.into_iter().map(|n| say(n, lang)));
+            problems.push(under);
+            asides.push(
+                rest.into_iter()
+                    .map(|n| format!("  {}", say(n, lang)))
+                    .collect(),
+            );
             banners.push(match f.banner.as_deref() {
                 None if unread => Some(lang.text("tls_no_banner")),
                 banner => banner,
@@ -62,8 +87,8 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
         let width = |i: usize| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0);
         let widths = [width(0), width(1), width(2)];
         let host_width = hosts.iter().map(|h| h.chars().count()).max().unwrap_or(0);
-        let lines = rows.iter().zip(&banners).zip(&hosts).zip(&problems);
-        for (((row, banner), host), problem) in lines {
+        let lines = rows.iter().zip(&banners).zip(&hosts);
+        for (((row, banner), host), (aside, under)) in lines.zip(asides.iter().zip(&problems)) {
             if show_host {
                 out += &cell(host, host_width);
             }
@@ -74,8 +99,9 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
             if let Some(banner) = banner {
                 out += &format!("  [{banner}]");
             }
+            out += aside;
             out.push('\n');
-            if let Some(problem) = problem {
+            for problem in under {
                 out += &format!("         ! {problem}\n");
             }
         }
@@ -168,6 +194,19 @@ pub fn json(scan: &Scan, lang: Lang) -> String {
                     "expires_in_days": c.days_left,
                     "tls": c.version,
                 })),
+                "scripts": f.notes.iter().map(|n| json!({
+                    "name": n.script,
+                    "level": match n.level {
+                        Level::Warn => "warn",
+                        Level::Info => "info",
+                        Level::Quote => "quote",
+                    },
+                    "text": if n.builtin && n.level != Level::Quote {
+                        lang.text(&n.text)
+                    } else {
+                        &n.text
+                    },
+                })).collect::<Vec<_>>(),
                 "explanation": lang.port(id).map(|p| p.0),
             })
         })
