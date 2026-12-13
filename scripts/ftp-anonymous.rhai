@@ -1,6 +1,8 @@
 // Does this FTP server let anyone in without a password? One anonymous login is
 // tried, so it appears in the server's log. Nothing is listed or downloaded.
+// Written for Berzam. License: GPL-3.0-or-later.
 fn ports() { [21] }
+fn categories() { ["login"] }
 
 // The last line of one reply. "230-" opens a reply that ends with "230 " (RFC 959).
 fn reply() {

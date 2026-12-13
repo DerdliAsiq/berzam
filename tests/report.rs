@@ -36,18 +36,8 @@ fn scan_of(found: Vec<Finding>) -> Scan {
 
 #[test]
 fn every_warning_says_what_to_do() {
-    let scripts = [
-        include_str!("../scripts/redis.rhai"),
-        include_str!("../scripts/ftp-anonymous.rhai"),
-        include_str!("../scripts/smb-signing.rhai"),
-    ];
-    let mut warnings = vec!["cert_expired", "cert_expiring", "port_mismatch"];
-    for script in scripts {
-        let quoted = script.split("warn(\"").skip(1);
-        warnings.extend(quoted.filter_map(|rest| rest.split('"').next()));
-    }
-    assert!(warnings.len() >= 6, "{warnings:?}");
-    for warning in warnings {
+    // The scripts' own warnings are checked in tests/checks.rs.
+    for warning in ["cert_expired", "cert_expiring", "port_mismatch"] {
         for code in lang::CODES {
             let action = Lang(code).text(&format!("{warning}_do"));
             assert_ne!(action, "?", "{code} {warning}");
@@ -249,7 +239,11 @@ fn colour_marks_warnings_and_the_open_state_only() {
 fn checks_are_listed_and_named_when_skipped() {
     let out = run(&["--list-checks"]);
     let said = String::from_utf8_lossy(&out.stdout);
-    for name in ["redis (6379)", "ftp-anonymous (21)", "smb-signing (445)"] {
+    for name in [
+        "redis (6379) [info]",
+        "ftp-anonymous (21) [login]",
+        "smb-signing (445)",
+    ] {
         assert!(said.contains(name), "{said}");
     }
     let out = run(&["127.0.0.1", "-p", "1", "--skip-check", "nonsense"]);

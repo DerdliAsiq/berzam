@@ -181,6 +181,20 @@ pub fn recognise(port: u16, banner: Option<&str>, http: bool) -> Identity {
     }
 }
 
+/// A check spoke the service's own protocol and got the answer of port `id`.
+pub fn probed(port: u16, id: u16) -> Identity {
+    let usual = greeter(port).map(|&(usual, ..)| usual);
+    let expected = port == id || usual == Some(id) || Lang("en").own(port).is_none();
+    Identity {
+        id: Some(if usual == Some(id) { port } else { id }),
+        source: if expected {
+            Source::Reply
+        } else {
+            Source::Different
+        },
+    }
+}
+
 /// Whether to send an HTTP request to a port that stayed silent: only where a greeting
 /// was expected or nothing is known. Never to printers, which print what they receive.
 pub fn may_ask_web(port: u16) -> bool {

@@ -75,6 +75,7 @@ fn banners_and_titles() {
                 printable(&banner);
                 lang::recognise(80, Some(&banner), false);
                 lang::recognise(21, Some(&banner), true);
+                crate::output::product(&banner);
             }
             if let Some(title) = scan::html_title(&data) {
                 printable(&title);

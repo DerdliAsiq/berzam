@@ -39,9 +39,18 @@ struct Args {
     /// No built-in checks and no web page titles
     #[arg(long)]
     no_checks: bool,
-    /// Turn one built-in check off (may be given more than once)
+    /// Run only these built-in checks: a name, a category or "smb*" (repeatable)
+    #[arg(long, value_name = "NAME", conflicts_with = "no_checks")]
+    only_check: Vec<String>,
+    /// Turn built-in checks off, named the same way (repeatable)
     #[arg(long, value_name = "NAME")]
     skip_check: Vec<String>,
+    /// Also run every check script in a folder
+    #[arg(long, value_name = "DIR")]
+    script_dir: Vec<PathBuf>,
+    /// Longest time a check script may take, in milliseconds [default: --timeout]
+    #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(1..=60_000))]
+    script_timeout: Option<u64>,
     /// List the built-in checks
     #[arg(long, conflicts_with_all = ["target", "my_network", "explain", "update"])]
     list_checks: bool,
@@ -181,9 +190,10 @@ fn list_checks(lang: Lang) -> ExitCode {
     for check in script::builtins() {
         let ports: Vec<String> = check.ports().iter().map(u16::to_string).collect();
         text += &format!(
-            "{} ({}): {}\n",
+            "{} ({}) [{}]: {}\n",
             check.name(),
             ports.join(", "),
+            check.categories().join(", "),
             lang.text(&format!("check_{}", check.name()))
         );
     }
@@ -291,20 +301,32 @@ async fn main() -> ExitCode {
         eprintln!("{target}: {}", ips[0]);
     }
 
-    let mut scripts = script::builtins();
-    let known = |name: &String| scripts.iter().any(|s| s.name() == name);
-    if !args.skip_check.iter().all(known) {
+    let chosen = script::choose(script::builtins(), &args.only_check, &args.skip_check);
+    let Some(mut scripts) = chosen else {
         return fail("unknown_check");
+    };
+    if args.no_checks {
+        scripts.clear();
     }
-    scripts.retain(|s| !args.no_checks && !args.skip_check.iter().any(|n| n == s.name()));
+    let bad = |error: String| {
+        eprintln!("{}: {error}", lang.text("bad_script"));
+        ExitCode::from(2)
+    };
     for path in &args.script {
         match script::load(path) {
             Ok(script) => scripts.push(script),
-            Err(error) => {
-                eprintln!("{}: {}: {error}", lang.text("bad_script"), path.display());
-                return ExitCode::from(2);
-            }
+            Err(error) => return bad(format!("{}: {error}", path.display())),
         }
+    }
+    for dir in &args.script_dir {
+        match script::load_dir(dir) {
+            Ok(found) => scripts.extend(found),
+            Err(error) => return bad(error),
+        }
+    }
+    if let Some(ms) = args.script_timeout {
+        let wait = Duration::from_millis(ms);
+        scripts.iter_mut().for_each(|s| s.set_wait(wait));
     }
 
     // Read before scanning: a wrong file name must not cost a whole scan.

@@ -2,6 +2,16 @@
 
 Versions are `MAJOR.MINOR.PATCH`. Before 1.0, MINOR adds features and PATCH only fixes bugs.
 
+## 0.9.0 - 2026-12-13
+
+- 13 new checks, 16 in all: Telnet, SMB version 1, VNC without a password, Remote Desktop without
+  Network Level Authentication, MongoDB, PostgreSQL encryption, Elasticsearch, memcached, the
+  Docker API, MQTT, weak SSH algorithms, a password page without encryption and HSTS.
+- A check that speaks a service's protocol also recognises it, so a silent service is named from
+  its answer. `--json` has `product` and `version` where a greeting says both.
+- `--only-check`, `--skip-check` by name, category or `smb*`; `--script-dir`, `--script-timeout`.
+- Scripts have `recv_exact`, `text`, `start_tls`, `service` and `categories`.
+
 ## 0.8.0 - 2026-12-13
 
 - A service is recognised from what it answers, not only from its port number. Each open port says

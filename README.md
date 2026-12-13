@@ -66,17 +66,31 @@ hosts whose firewall drops packets. On a quiet local network the normal scan is 
 
 ## Checks
 
-On some open ports Berzam asks one more question and tells you if something is wrong:
+On some open ports Berzam asks one more question and tells you if something is wrong. Each
+connects on its own; `--list-checks` names them all.
 
 | Port | Check |
 |---|---|
 | 21 | FTP: is anonymous login allowed? **One login is tried and appears in the server's log** |
-| 445 | SMB: is message signing required? |
+| 22, 2222 | SSH: are weak encryption methods offered? |
+| 23 | Telnet: everything travels unencrypted |
+| 445 | SMB: is message signing required? Is the old version 1 on? |
+| 1883 | MQTT: can anyone connect? **One connection is tried and appears in the broker's log** |
+| 2375 | Docker: is the API open? |
+| 3389 | Remote Desktop: is Network Level Authentication required? |
+| 5432 | PostgreSQL: can the connection be encrypted? |
+| 5900, 5901 | VNC: is a password asked? |
 | 6379 | Redis: is a password asked? Only `PING` is sent |
-| web ports | The front page's title |
+| 9200 | Elasticsearch: is a password asked? |
+| 11211 | memcached: does it answer anyone? |
+| 27017 | MongoDB: is a password asked? |
+| web ports | Does an unencrypted page ask for a password? The front page's title |
+| 443, 8443 | Does the site send the HSTS header? |
 
-They run by default; `--no-checks` turns them off, `--skip-check NAME` one of them, and
-`--list-checks` names them. To write your own, see
+No password is guessed and nothing is changed or written.
+
+They run by default; `--no-checks` turns them off. `--only-check` and `--skip-check` choose them
+by name, category (`info`, `login`) or `smb*`. To write your own, see
 [scripts/README.md](scripts/README.md).
 
 **Run only scripts you trust.** The closed environment is one layer of defence, not a guarantee,
@@ -106,7 +120,7 @@ for a lossy network.
 If a port you expect is missing, raise `--timeout`, lower `--concurrency`, or try `--syn` (needs
 root).
 
-## Limits of version 0.8
+## Limits of version 0.9
 
 - No UDP. The operating system is only guessed. SYN scan is IPv4 only.
 - IPv6 link-local addresses (`fe80::`) cannot be scanned.

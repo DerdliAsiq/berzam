@@ -1,14 +1,17 @@
 //! Port checks written in Rhai, run in a closed engine.
 
 use crate::scan::clean;
+use crate::tls;
 use rhai::packages::{
     ArithmeticPackage, BasicArrayPackage, BasicBlobPackage, BasicIteratorPackage, BasicMapPackage,
     BasicStringPackage, LogicPackage, MoreStringPackage, Package,
 };
 use rhai::{Array, Blob, CallFnOptions, Engine, Scope, AST};
+use rustls::pki_types::ServerName;
+use rustls::{ClientConnection, StreamOwned};
 use std::cell::RefCell;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -23,6 +26,8 @@ pub enum Level {
     Info,
     /// Text taken from the scanned host, never translated.
     Quote,
+    /// Which service answered, as its usual port number: nothing to show.
+    Service,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,12 +44,17 @@ pub struct Script {
     name: String,
     builtin: bool,
     ports: Vec<u16>,
+    categories: Vec<String>,
+    /// Its own time limit, instead of the scan's.
+    wait: Option<Duration>,
     ast: AST,
 }
 
 /// Most bytes one script may receive.
 const RECEIVE_LIMIT: usize = 65_536;
 const NOTE_LIMIT: usize = 8;
+/// Most bytes `recv_exact` waits for at once.
+const EXACT_LIMIT: usize = 8192;
 /// Time to draw a conclusion after the last read has given up at the deadline.
 const GRACE: Duration = Duration::from_millis(100);
 
@@ -52,10 +62,73 @@ const GRACE: Duration = Duration::from_millis(100);
 struct Run {
     addr: SocketAddr,
     deadline: Instant,
-    stream: Option<TcpStream>,
+    stream: Option<Conn>,
     buffer: Vec<u8>,
     received: usize,
     notes: Vec<(Level, String)>,
+}
+
+/// A connection that gives up at the deadline, however the bytes trickle: the time
+/// left is set again before every read and write, also those TLS makes.
+struct Timed {
+    tcp: TcpStream,
+    deadline: Instant,
+}
+
+impl Timed {
+    fn left(&self) -> std::io::Result<Duration> {
+        let left = self.deadline.checked_duration_since(Instant::now());
+        left.filter(|left| !left.is_zero())
+            .ok_or_else(|| ErrorKind::TimedOut.into())
+    }
+}
+
+impl Read for Timed {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.tcp.set_read_timeout(Some(self.left()?))?;
+        self.tcp.read(buf)
+    }
+}
+
+impl Write for Timed {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.tcp.set_write_timeout(Some(self.left()?))?;
+        self.tcp.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.tcp.flush()
+    }
+}
+
+enum Conn {
+    Plain(Timed),
+    Tls(Box<StreamOwned<ClientConnection, Timed>>),
+}
+
+impl Read for Conn {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Conn::Plain(stream) => stream.read(buf),
+            Conn::Tls(stream) => stream.read(buf),
+        }
+    }
+}
+
+impl Write for Conn {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Conn::Plain(stream) => stream.write(buf),
+            Conn::Tls(stream) => stream.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Conn::Plain(stream) => stream.flush(),
+            Conn::Tls(stream) => stream.flush(),
+        }
+    }
 }
 
 thread_local! {
@@ -78,28 +151,52 @@ impl Run {
         }
     }
 
-    /// The connection, opened on first use, set to give up at the deadline.
-    fn stream(&mut self) -> Option<&mut TcpStream> {
+    /// The connection, opened on first use. Nothing once the deadline has passed.
+    fn stream(&mut self) -> Option<&mut Conn> {
         let left = self.deadline.checked_duration_since(Instant::now())?;
         if left.is_zero() {
             return None;
         }
         if self.stream.is_none() {
-            self.stream = TcpStream::connect_timeout(&self.addr, left).ok();
+            let tcp = TcpStream::connect_timeout(&self.addr, left).ok()?;
+            let deadline = self.deadline;
+            self.stream = Some(Conn::Plain(Timed { tcp, deadline }));
         }
-        let stream = self.stream.as_mut()?;
-        stream.set_read_timeout(Some(left)).ok()?;
-        stream.set_write_timeout(Some(left)).ok()?;
-        Some(stream)
+        self.stream.as_mut()
+    }
+
+    /// Turns the connection into a TLS one. The certificate is not verified, as when
+    /// it is read: nothing secret may be sent.
+    fn start_tls(&mut self) -> bool {
+        if self.stream().is_none() {
+            return false;
+        }
+        let Some(Conn::Plain(timed)) = self.stream.take() else {
+            return false;
+        };
+        let name = ServerName::IpAddress(self.addr.ip().into());
+        let Ok(connection) = ClientConnection::new(tls::config(), name) else {
+            return false;
+        };
+        let mut stream = Box::new(StreamOwned::new(connection, timed));
+        while stream.conn.is_handshaking() {
+            if stream.conn.complete_io(&mut stream.sock).is_err() {
+                return false;
+            }
+        }
+        self.stream = Some(Conn::Tls(stream));
+        true
     }
 
     fn send(&mut self, mut bytes: &[u8]) {
-        // Not write_all: a slow reader must not get a fresh wait for every piece.
         while !bytes.is_empty() {
             match self.stream().map(|stream| stream.write(bytes)) {
                 Some(Ok(n)) if n > 0 => bytes = &bytes[n..],
                 _ => return,
             }
+        }
+        if let Some(stream) = self.stream() {
+            let _ = stream.flush();
         }
     }
 
@@ -114,6 +211,14 @@ impl Run {
         self.received += n;
         self.buffer.extend_from_slice(&chunk[..n]);
         n > 0
+    }
+
+    /// `n` bytes, or fewer if the other side stops first.
+    fn recv_exact(&mut self, n: i64) -> Vec<u8> {
+        let n = usize::try_from(n).unwrap_or(0).min(EXACT_LIMIT);
+        while self.buffer.len() < n && self.fill() {}
+        let n = n.min(self.buffer.len());
+        self.buffer.drain(..n).collect()
     }
 
     fn recv(&mut self) -> Vec<u8> {
@@ -169,6 +274,16 @@ fn add_api(engine: &mut Engine) {
     engine.register_fn("recv_bytes", || with_run(Blob::new(), Run::recv));
     engine.register_fn("recv_line", || {
         with_run(String::new(), |r| text(r.recv_line()))
+    });
+    engine.register_fn("recv_exact", |n: i64| {
+        with_run(Blob::new(), |r| r.recv_exact(n))
+    });
+    engine.register_fn("text", |b: Blob| text(b));
+    engine.register_fn("start_tls", || with_run(false, Run::start_tls));
+    engine.register_fn("service", |port: i64| {
+        if let Ok(port) = u16::try_from(port) {
+            with_run((), |r| r.note(Level::Service, &port.to_string()));
+        }
     });
     engine.register_fn("hex", hex);
     for (name, level) in [
@@ -234,17 +349,77 @@ impl Script {
     pub fn ports(&self) -> &[u16] {
         &self.ports
     }
+
+    pub fn categories(&self) -> &[String] {
+        &self.categories
+    }
+
+    /// Gives this script a time limit of its own.
+    pub fn set_wait(&mut self, wait: Duration) {
+        self.wait = Some(wait);
+    }
+
+    /// Whether `pattern` names this script: its name, a category, or "smb*".
+    fn matches(&self, pattern: &str) -> bool {
+        match pattern.strip_suffix('*') {
+            Some(start) => self.name.starts_with(start),
+            None => self.name == pattern || self.categories.iter().any(|c| c == pattern),
+        }
+    }
+}
+
+/// The checks asked for: those `only` names (all if it names none), less those `skip`
+/// names. None if a pattern names no check, so that a typing mistake is not silent.
+pub fn choose(mut checks: Vec<Script>, only: &[String], skip: &[String]) -> Option<Vec<Script>> {
+    let known = |pattern: &String| checks.iter().any(|s| s.matches(pattern));
+    if !only.iter().chain(skip).all(known) {
+        return None;
+    }
+    let named = |patterns: &[String], s: &Script| patterns.iter().any(|p| s.matches(p));
+    checks.retain(|s| (only.is_empty() || named(only, s)) && !named(skip, s));
+    Some(checks)
+}
+
+/// Every `*.rhai` file of a folder, in name order.
+pub fn load_dir(dir: &Path) -> Result<Vec<Script>, String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
+    let mut paths = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().is_some_and(|e| e == "rhai") {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    let load =
+        |path: &std::path::PathBuf| load(path).map_err(|e| format!("{}: {e}", path.display()));
+    paths.iter().map(load).collect()
 }
 
 /// The checks that ship with Berzam.
 pub fn builtins() -> Vec<Script> {
+    macro_rules! builtin {
+        ($name:literal) => {
+            ($name, include_str!(concat!("../scripts/", $name, ".rhai")))
+        };
+    }
     [
-        ("redis", include_str!("../scripts/redis.rhai")),
-        (
-            "ftp-anonymous",
-            include_str!("../scripts/ftp-anonymous.rhai"),
-        ),
-        ("smb-signing", include_str!("../scripts/smb-signing.rhai")),
+        builtin!("redis"),
+        builtin!("ftp-anonymous"),
+        builtin!("smb-signing"),
+        builtin!("smb1"),
+        builtin!("telnet"),
+        builtin!("vnc"),
+        builtin!("rdp"),
+        builtin!("mongodb"),
+        builtin!("postgresql"),
+        builtin!("elasticsearch"),
+        builtin!("memcached"),
+        builtin!("docker"),
+        builtin!("mqtt"),
+        builtin!("ssh-algorithms"),
+        builtin!("http-login"),
+        builtin!("http-headers"),
     ]
     .map(|(name, source)| Script::compile(name, source, true).expect("our scripts compile"))
     .into()
@@ -271,7 +446,7 @@ pub async fn run(scripts: &'static [Script], addr: SocketAddr, wait: Duration) -
     let tasks: Vec<_> = scripts
         .iter()
         .filter(|s| s.claims(addr.port()))
-        .map(|s| spawn_blocking(move || execute(s, addr, wait)))
+        .map(|s| spawn_blocking(move || execute(s, addr, s.wait.unwrap_or(wait))))
         .collect();
     let mut notes = Vec::new();
     // No time limit here on purpose. A script's own starts when its thread does, and a
@@ -298,20 +473,29 @@ impl Script {
             return Err("fn check() is missing".into());
         }
         // Nothing is scanned yet: port 0 gives ports() nobody to talk to.
-        let idle = Run::new(
-            SocketAddr::from(([127, 0, 0, 1], 0)),
-            Duration::from_secs(1),
-        );
-        let (ports, _) = call::<Array>(&ast, "ports", idle);
+        let idle = || {
+            Run::new(
+                SocketAddr::from(([127, 0, 0, 1], 0)),
+                Duration::from_secs(1),
+            )
+        };
+        let (ports, _) = call::<Array>(&ast, "ports", idle());
         let ports = ports?
             .into_iter()
             .map(|p| p.as_int().ok().and_then(|p| u16::try_from(p).ok()))
             .collect::<Option<Vec<u16>>>()
             .ok_or("ports() must list port numbers")?;
+        let mut categories = Vec::new();
+        if ast.iter_functions().any(|f| f.name == "categories") {
+            let (listed, _) = call::<Array>(&ast, "categories", idle());
+            categories = listed?.into_iter().map(|c| c.to_string()).collect();
+        }
         Ok(Script {
             name: name.to_string(),
             builtin,
             ports,
+            categories,
+            wait: None,
             ast,
         })
     }

@@ -53,7 +53,12 @@ pub(crate) struct Line<'a> {
 }
 
 pub(crate) fn line(f: &Finding, lang: Lang) -> Line<'_> {
-    let found = lang::recognise(f.port, f.banner.as_deref(), f.http);
+    // What a check found out by speaking the protocol beats the greeting.
+    let probed = f.notes.iter().find(|n| n.level == Level::Service);
+    let found = match probed.and_then(|n| n.text.parse().ok()) {
+        Some(id) => lang::probed(f.port, id),
+        None => lang::recognise(f.port, f.banner.as_deref(), f.http),
+    };
     let mut warnings: Vec<Warning> = f
         .cert
         .as_ref()
@@ -70,7 +75,7 @@ pub(crate) fn line(f: &Finding, lang: Lang) -> Line<'_> {
         warnings.push(said);
     }
     let mut asides = Vec::new();
-    for note in &f.notes {
+    for note in f.notes.iter().filter(|n| n.level != Level::Service) {
         if note.level != Level::Warn {
             asides.push(say(note, lang));
         } else if note.builtin {
@@ -319,6 +324,37 @@ pub fn long_scan(worst: Duration, lang: Lang, syn_would_help: bool) -> Option<St
     Some(warning)
 }
 
+/// The program and its version, where a greeting or `Server` header says both.
+pub fn product(banner: &str) -> Option<(String, String)> {
+    let starts_with_digit = |v: &str| v.starts_with(|c: char| c.is_ascii_digit());
+    let named = |name: &str, version: &str| {
+        let version = version.trim_end_matches([')', ',', ';']);
+        (!name.is_empty() && starts_with_digit(version))
+            .then(|| (name.to_string(), version.to_string()))
+    };
+    if let Some(software) = banner.strip_prefix("SSH-2.0-") {
+        let (name, version) = software.split(' ').next()?.split_once('_')?;
+        return named(name, version);
+    }
+    if banner.contains("MariaDB") {
+        let version = banner.strip_prefix("5.5.5-").unwrap_or(banner);
+        return named("MariaDB", version.split('-').next()?);
+    }
+    if let Some(version) = banner.strip_prefix("MySQL ") {
+        return named("MySQL", version);
+    }
+    // "nginx/1.24.0", and "220 (vsFTPd 3.0.5)".
+    let first = banner.split(' ').next()?;
+    if let Some((name, version)) = first.split_once('/') {
+        if name.chars().all(|c| c.is_ascii_alphabetic() || c == '-') {
+            return named(name, version);
+        }
+    }
+    let inside = banner.split_once('(')?.1.split_once(')')?.0;
+    let (name, version) = inside.split_once(' ')?;
+    named(name, version)
+}
+
 /// "1-1024,3306": what `parse::ports` reads back.
 fn ranges(ports: &[u16]) -> String {
     let mut ranges: Vec<(u16, u16)> = Vec::new();
@@ -363,12 +399,15 @@ pub fn json(scan: &Scan, lang: Lang) -> String {
                     "expires_in_days": c.days_left,
                     "tls": c.version,
                 })),
-                "scripts": f.notes.iter().map(|n| json!({
+                "product": f.banner.as_deref().and_then(product).map(|p| p.0),
+                "version": f.banner.as_deref().and_then(product).map(|p| p.1),
+                "scripts": f.notes.iter().filter(|n| n.level != Level::Service).map(|n| json!({
                     "name": n.script,
                     "level": match n.level {
                         Level::Warn => "warn",
                         Level::Info => "info",
                         Level::Quote => "quote",
+                        Level::Service => "service",
                     },
                     "text": if n.builtin && n.level != Level::Quote {
                         lang.text(&n.text)

@@ -1,6 +1,8 @@
 // Does this Windows file sharing server insist on signed messages? One SMB2 NEGOTIATE
 // request is sent, built from Microsoft's MS-SMB2 specification. Nobody logs in.
+// Written for Berzam. License: GPL-3.0-or-later.
 fn ports() { [445] }
+fn categories() { ["info"] }
 
 fn check() {
     // Direct TCP header: zero, then the length of what follows (108 bytes).
@@ -32,6 +34,7 @@ fn check() {
     if reply[12] != 0 || reply[13] != 0 || reply[14] != 0 || reply[15] != 0 || reply[68] != 65 {
         return;
     }
+    service(445);
     // SecurityMode bit 2: signing is required.
     if (reply[70] & 0x02) == 0 {
         warn("smb_signing_off");

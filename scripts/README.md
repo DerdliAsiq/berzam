@@ -34,6 +34,10 @@ shown beside what the script reports. Built-in ones are named with dashes, like 
 | `send(text)`, `send(bytes)` | Write to the port |
 | `recv()`, `recv_bytes()` | One read, as text or bytes. Empty when nothing more comes |
 | `recv_line()` | One line, with its line ending |
+| `recv_exact(n)` | `n` bytes (at most 8192), fewer if the other side stops first |
+| `text(bytes)` | Bytes as text |
+| `start_tls()` | Speak TLS from here on; false if there is no handshake. The certificate is not verified |
+| `service(port)` | Say that the service usually on `port` is what answered; nothing is shown |
 | `hex("fe 53")` | Bytes from hexadecimal |
 | `warn(text)` | A problem: shown under the port with `!` |
 | `info(text)` | A finding: shown at the end of the line |
@@ -41,7 +45,13 @@ shown beside what the script reports. Built-in ones are named with dashes, like 
 
 There is no other way out: no address can be chosen, no file opened, no process started. `eval`,
 `import` and `sleep` do not exist. A script is stopped after one `--timeout`, after 200,000
-operations, or when a value grows too large. TLS is not spoken for you.
+operations, or when a value grows too large. `--script-timeout MS` gives scripts a time of their
+own. TLS is spoken only after `start_tls()`.
+
+A script may name categories with `fn categories() { ["info"] }`; `--only-check` and
+`--skip-check` choose built-in checks by name, category or `smb*`. The categories of the built-in
+checks are `info` (only asks) and `login` (tries a login without a password, which the server's
+log shows). `--script-dir DIR` runs every `*.rhai` file in a folder.
 
 ## Run only scripts you trust
 
@@ -54,4 +64,6 @@ environment is one layer of defence, not a guarantee.
 Checks that ship with Berzam only gather information: no password guessing, no exploits, nothing
 that changes data. Give message keys to `warn` and `info` and add the texts to `lang/*.txt` in all
 three languages. Write protocol messages from the protocol's own specification, never from
-another scanner's scripts.
+another scanner's scripts. Add a `fn categories()`, a `check_<name>` text, a `<key>_do` action
+for every warning, the name in `script::builtins()`, a test in `tests/checks.rs` and a row in
+[PROVENANCE.md](PROVENANCE.md).

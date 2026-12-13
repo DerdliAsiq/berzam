@@ -68,7 +68,13 @@ impl ServerCertVerifier for ReadOnly {
 
 fn connector() -> &'static TlsConnector {
     static CONNECTOR: OnceLock<TlsConnector> = OnceLock::new();
-    CONNECTOR.get_or_init(|| {
+    CONNECTOR.get_or_init(|| TlsConnector::from(config()))
+}
+
+/// The settings for looking at a server, not trusting it.
+pub(crate) fn config() -> Arc<ClientConfig> {
+    static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    let config = CONFIG.get_or_init(|| {
         // Marked deprecated for lacking post-quantum key exchange, which protects
         // secrets; we send none. The other provider needs a C toolchain to build.
         #[allow(deprecated)]
@@ -79,8 +85,9 @@ fn connector() -> &'static TlsConnector {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(ReadOnly(provider)))
             .with_no_client_auth();
-        TlsConnector::from(Arc::new(config))
-    })
+        Arc::new(config)
+    });
+    config.clone()
 }
 
 fn now() -> i64 {

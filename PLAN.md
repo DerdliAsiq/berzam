@@ -623,7 +623,12 @@ güvenlik duvarlı cihaz 21,5 sn, her taramada on port bulundu.
 - Renkli çıktı (`NO_COLOR` saygı görür), taramada ilerleme göstergesi.
 - `--list-checks` ve tek kontrolü kapatma (`--skip-check ad`).
 
-### v0.9: daha çok kontrol
+### v0.9: daha çok kontrol (yapıldı)
+
+**Sonuç (0.9.0):** 16 kontrol (3'ü eskiydi). SNMP denemesi yok. Kategoriler `info` ve `login`;
+seçme `--only-check` ve `--skip-check` ile, `--script` dosya almayı sürdürüyor. Her kontrol
+yalnız kendi yazdığımız sahte sunucuya karşı denendi; gerçek Telnet, RDP, VNC, MongoDB,
+Elasticsearch, memcached, Docker, MQTT ya da SMB sunucusuna karşı denenmedi.
 
 Hepsi yalnız bilgi toplar; parola denemesi ve sömürü yok. Kendiliğinden çalışma kuralı: parola
 göndermeyen ve veri değiştirmeyen kontroller.

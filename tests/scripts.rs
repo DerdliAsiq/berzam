@@ -142,7 +142,9 @@ fn a_trickling_server_does_not_hold_a_script() {
 fn builtin(name: &str, addr: SocketAddr) -> Vec<(Level, String)> {
     let scripts = script::builtins();
     let script = scripts.iter().find(|s| s.name() == name).expect("built in");
-    let notes = script::execute(script, addr, WAIT);
+    let mut notes = script::execute(script, addr, WAIT);
+    // What it recognised is not something it says.
+    notes.retain(|n| n.level != Level::Service);
     for note in &notes {
         assert!(note.builtin && note.script == name, "{note:?}");
         for code in lang::CODES {
@@ -436,6 +438,8 @@ fn checks_can_be_turned_off() {
     let out = berzam(&["127.0.0.1", "-p", "8008"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("«Panel»"));
     assert!(asked().starts_with("GET"));
+    // The password-page check asked too.
+    while requests.try_recv().is_ok() {}
     let out = berzam(&["127.0.0.1", "-p", "8008", "--no-checks"]);
     assert!(!String::from_utf8_lossy(&out.stdout).contains("Panel"));
     assert!(asked().starts_with("HEAD"));
