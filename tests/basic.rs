@@ -1,5 +1,5 @@
 //! Network tests only ever touch listeners opened here on 127.0.0.1.
-use berzam::{lang, output, parse, scan, syn};
+use berzam::{discovery, lang, output, parse, scan, syn, tls};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::time::Duration;
@@ -99,6 +99,8 @@ async fn scans_local_listeners() {
         timeout: Duration::from_secs(1),
         concurrency: 1,
         keep_all: false,
+        banners: true,
+        sni: None,
     };
     let result = scan::scan(&[LOCAL], &[open, closed], &opts).await;
     assert_eq!(
@@ -114,6 +116,8 @@ async fn scans_local_listeners() {
         &[closed],
         &scan::Options {
             keep_all: true,
+            banners: true,
+            sni: None,
             ..opts
         },
     )
@@ -128,11 +132,13 @@ fn output_explains_in_the_chosen_language() {
         port: 22,
         state: scan::State::Open,
         banner: Some("OpenSSH".into()),
+        cert: None,
     }];
     let result = scan::Scan {
         found,
         closed: 3,
         filtered: 0,
+        skipped_hosts: 0,
     };
     let tr = lang::Lang("tr");
     let table = output::table(&result, tr, false, None);
@@ -160,6 +166,7 @@ fn silent_hosts_are_explained() {
         found: vec![],
         closed: 0,
         filtered: 5,
+        skipped_hosts: 0,
     };
     assert!(output::table(&silent, en, false, None).contains(en.text("no_answer")));
 }
@@ -206,11 +213,13 @@ fn output_uses_the_banner_and_suggests_a_full_scan() {
         port: 2200,
         state: scan::State::Open,
         banner: Some("SSH-2.0-OpenSSH".into()),
+        cert: None,
     }];
     let result = scan::Scan {
         found,
         closed: 0,
         filtered: 0,
+        skipped_hosts: 0,
     };
     let en = lang::Lang("en");
     let table = output::table(&result, en, false, Some("myhost"));
@@ -248,6 +257,8 @@ async fn syn_scans_local_listeners() {
         timeout: Duration::from_secs(1),
         concurrency: 10,
         keep_all: true,
+        banners: true,
+        sni: None,
     };
     let result = scan::scan_syn(&[Ipv4Addr::LOCALHOST], &[open, closed], &opts, 1000)
         .await
@@ -285,6 +296,7 @@ fn finding(port: u16, state: scan::State, banner: Option<&str>) -> scan::Finding
         port,
         state,
         banner: banner.map(Into::into),
+        cert: None,
     }
 }
 
@@ -297,11 +309,13 @@ fn full_scan_hint_only_for_one_host_that_answered() {
         found: vec![],
         closed: 5,
         filtered: 0,
+        skipped_hosts: 0,
     };
     let silent = scan::Scan {
         found: vec![],
         closed: 0,
         filtered: 5,
+        skipped_hosts: 0,
     };
     assert!(hint(&answered, false));
     assert!(!hint(&silent, false), "silent host");
@@ -319,6 +333,7 @@ fn encrypted_ports_explain_the_missing_banner() {
                 found: vec![f],
                 closed: 0,
                 filtered: 0,
+                skipped_hosts: 0,
             },
             en,
             false,
@@ -337,6 +352,8 @@ fn long_scans_are_announced() {
         timeout: Duration::from_millis(1500),
         concurrency: 500,
         keep_all: false,
+        banners: true,
+        sni: None,
     };
     assert_eq!(scan::worst_case(1083, &opts), Duration::from_millis(4500));
     let all = scan::worst_case(65535, &opts);
@@ -355,4 +372,297 @@ fn long_scans_are_announced() {
     assert!(output::long_scan(Duration::from_secs(50_000), tr, true)
         .unwrap()
         .contains("14 saat"));
+}
+
+#[test]
+fn arp_table_lists_only_completed_entries() {
+    let table = "IP address       HW type     Flags       HW address            Mask     Device
+192.168.1.1      0x1         0x2         aa:bb:cc:dd:ee:ff     *        wlan0
+192.168.1.7      0x1         0x0         00:00:00:00:00:00     *        wlan0
+192.168.1.9      0x1         0x6         11:22:33:44:55:66     *        wlan0
+rubbish
+";
+    let found = discovery::arp_complete(table);
+    let ip = |d| Ipv4Addr::new(192, 168, 1, d);
+    assert_eq!(found, [ip(1), ip(9)].into_iter().collect());
+}
+
+#[test]
+fn a_host_is_up_if_it_answered_or_is_known() {
+    let host = |d| IpAddr::V4(Ipv4Addr::new(10, 0, 0, d));
+    let hosts = [host(1), host(2), host(3), host(4)];
+    let answer = |d, state| scan::Finding {
+        ip: host(d),
+        ..finding(80, state, None)
+    };
+    let answers = [
+        answer(1, scan::State::Open),
+        answer(2, scan::State::Closed),
+        answer(3, scan::State::Filtered),
+        answer(4, scan::State::Filtered),
+    ];
+    let arp = [Ipv4Addr::new(10, 0, 0, 4)].into_iter().collect();
+    assert_eq!(
+        discovery::up(&hosts, &answers, &arp),
+        [host(1), host(2), host(4)]
+    );
+}
+
+#[test]
+fn skipped_hosts_are_reported() {
+    let en = lang::Lang("en");
+    let nothing = scan::Scan {
+        skipped_hosts: 246,
+        ..Default::default()
+    };
+    let table = output::table(&nothing, en, true, None);
+    let line = en.text("skipped").replace("{n}", "246");
+    assert!(
+        table.contains(&line) && table.contains("--all-hosts"),
+        "{table}"
+    );
+    assert!(table.contains(en.text("no_answer")), "{table}");
+    let json: serde_json::Value = serde_json::from_str(&output::json(&nothing, en)).unwrap();
+    assert_eq!(json["skipped_hosts"], 246);
+    assert!(!output::table(&scan::Scan::default(), en, true, None).contains("--all-hosts"));
+}
+
+fn cert(days_left: i64) -> tls::Cert {
+    tls::Cert {
+        name: "router.local".into(),
+        issuer: "router.local".into(),
+        self_signed: true,
+        days_left,
+        version: "TLSv1_3".into(),
+    }
+}
+
+#[test]
+fn certificate_is_mentioned_only_when_something_is_wrong() {
+    let en = lang::Lang("en");
+    let with = |days| scan::Scan {
+        found: vec![scan::Finding {
+            cert: Some(cert(days)),
+            ..finding(443, scan::State::Open, None)
+        }],
+        ..Default::default()
+    };
+    let table = |days| output::table(&with(days), en, false, None);
+    let expiring = en.text("cert_expiring").replace("{d}", "12");
+    assert!(table(12).contains(&expiring), "{}", table(12));
+    assert!(table(-3).contains(en.text("cert_expired")));
+    assert!(!table(400).contains('!'), "{}", table(400));
+    // The handshake worked, so there is nothing to apologise for.
+    assert!(!table(400).contains(en.text("tls_no_banner")));
+    let json: serde_json::Value = serde_json::from_str(&output::json(&with(12), en)).unwrap();
+    assert_eq!(json["ports"][0]["cert"]["name"], "router.local");
+    assert_eq!(json["ports"][0]["cert"]["self_signed"], true);
+    assert_eq!(json["ports"][0]["cert"]["expires_in_days"], 12);
+}
+
+#[test]
+fn explaining_a_tls_port_warns_against_false_comfort() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_berzam"))
+        .args(["--explain", "443", "--lang", "en"])
+        .output()
+        .unwrap();
+    let note = lang::Lang("en").text("tls_note");
+    assert_ne!(note, "?");
+    assert!(String::from_utf8_lossy(&out.stdout).contains(note));
+}
+
+const DAY: Duration = Duration::from_secs(86_400);
+
+/// A TLS server on 127.0.0.1 whose certificate expires `from_now` (or `ago`).
+async fn tls_server(expires: std::time::SystemTime, signed_by_other: bool) -> std::net::SocketAddr {
+    tls_server_on(0, expires, signed_by_other).await.unwrap()
+}
+
+/// None if the port is taken.
+async fn tls_server_on(
+    port: u16,
+    expires: std::time::SystemTime,
+    signed_by_other: bool,
+) -> Option<std::net::SocketAddr> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::rustls::{self, pki_types::PrivateKeyDer};
+
+    let mut params = rcgen::CertificateParams::new(vec!["router.local".into()]).unwrap();
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "router.local\u{1b}[31m");
+    params.not_before = (std::time::SystemTime::now() - 400 * DAY).into();
+    params.not_after = expires.into();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = if signed_by_other {
+        let mut ca = rcgen::CertificateParams::default();
+        ca.distinguished_name
+            .push(rcgen::DnType::CommonName, "Test CA");
+        let issuer = rcgen::Issuer::new(ca, rcgen::KeyPair::generate().unwrap());
+        params.signed_by(&key, &issuer).unwrap()
+    } else {
+        params.self_signed(&key).unwrap()
+    };
+    #[allow(deprecated)] // see src/tls.rs
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.der().clone()],
+            PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+        )
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .ok()?;
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let Ok(mut tls) = acceptor.accept(tcp).await else {
+                continue;
+            };
+            let _ = tls.read(&mut [0u8; 256]).await;
+            let _ = tls
+                .write_all(b"HTTP/1.1 200 OK\r\nServer: test/1\r\n\r\n")
+                .await;
+            let _ = tls.shutdown().await;
+        }
+    });
+    Some(addr)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_certificates() {
+    let now = std::time::SystemTime::now();
+    let wait = Duration::from_secs(5);
+    let hour = Duration::from_secs(3600);
+
+    // A little under 12 days left is still "12 days" to a person.
+    let soon = tls_server(now + 12 * DAY - hour, false).await;
+    let (cert, banner) = tls::read(soon, Some("router.local"), true, wait)
+        .await
+        .unwrap();
+    // Text from the certificate is cleaned like a banner.
+    assert_eq!(cert.name, "router.local[31m");
+    assert_eq!((cert.days_left, cert.self_signed), (12, true));
+    assert_eq!(banner.as_deref(), Some("test/1"));
+
+    let old = tls_server(now - DAY, false).await;
+    let (cert, banner) = tls::read(old, None, false, wait).await.unwrap();
+    assert!(cert.days_left < 0, "{cert:?}");
+    assert_eq!(banner, None);
+
+    let signed = tls_server(now + 365 * DAY, true).await;
+    let (cert, _) = tls::read(signed, None, false, wait).await.unwrap();
+    assert_eq!((cert.self_signed, cert.issuer.as_str()), (false, "Test CA"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_certificate_without_a_handshake() {
+    let plain = TcpListener::bind("127.0.0.1:0").unwrap();
+    let plain_addr = plain.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for mut c in plain.incoming().flatten() {
+            let _ = c.write_all(b"SSH-2.0-Test\r\n");
+        }
+    });
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let wait = Duration::from_millis(500);
+    assert_eq!(tls::read(plain_addr, None, false, wait).await, None);
+    assert_eq!(
+        tls::read(silent.local_addr().unwrap(), None, true, wait).await,
+        None
+    );
+}
+
+// Certificates are only read on fixed ports, so these tests each take one of the
+// unprivileged ones and skip if something else already listens there.
+
+fn local() -> [IpAddr; 1] {
+    [IpAddr::V4(Ipv4Addr::LOCALHOST)]
+}
+
+fn quick() -> scan::Options {
+    scan::Options {
+        timeout: Duration::from_millis(500),
+        concurrency: 10,
+        keep_all: false,
+        banners: true,
+        sni: None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_tls_port_is_waited_for_once() {
+    let Ok(_silent) = TcpListener::bind("127.0.0.1:6443") else {
+        println!("SKIPPED: port 6443 is taken");
+        return;
+    };
+    let opts = quick();
+    let started = std::time::Instant::now();
+    let result = scan::scan(&local(), &[6443], &opts).await;
+    let took = started.elapsed();
+    assert_eq!(result.found[0].state, scan::State::Open);
+    assert!(took < opts.timeout * 3 / 2, "waited {took:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scan_reads_certificates() {
+    let later = std::time::SystemTime::now() + 365 * DAY;
+    if tls_server_on(8443, later, false).await.is_none() {
+        println!("SKIPPED: port 8443 is taken");
+        return;
+    }
+    let result = scan::scan(&local(), &[8443], &quick()).await;
+    assert!(result.found[0].cert.is_some());
+    assert_eq!(result.found[0].banner.as_deref(), Some("test/1"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_greeting_on_a_tls_port_is_still_read() {
+    let Ok(listener) = TcpListener::bind("127.0.0.1:10250") else {
+        println!("SKIPPED: port 10250 is taken");
+        return;
+    };
+    std::thread::spawn(move || {
+        for mut c in listener.incoming().flatten() {
+            let _ = c.write_all(b"SSH-2.0-Test\r\n");
+        }
+    });
+    let result = scan::scan(&local(), &[10250], &quick()).await;
+    assert_eq!(result.found[0].banner.as_deref(), Some("SSH-2.0-Test"));
+    assert_eq!(result.found[0].cert, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_syn_scan_reads_certificates() {
+    if !syn::available() {
+        println!("SKIPPED: no raw socket");
+        return;
+    }
+    let later = std::time::SystemTime::now() + 365 * DAY;
+    if tls_server_on(5986, later, false).await.is_none() {
+        println!("SKIPPED: port 5986 is taken");
+        return;
+    }
+    let result = scan::scan_syn(&[Ipv4Addr::LOCALHOST], &[5986], &quick(), 1000)
+        .await
+        .unwrap();
+    assert!(result.found[0].cert.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discovery_does_not_wait_for_greetings() {
+    let Ok(_silent) = TcpListener::bind("127.0.0.1:8080") else {
+        println!("SKIPPED: port 8080 is taken");
+        return;
+    };
+    let opts = quick();
+    let started = std::time::Instant::now();
+    assert_eq!(discovery::find(&local(), &opts, None).await, local());
+    let took = started.elapsed();
+    assert!(took < opts.timeout / 2, "waited {took:?}");
 }

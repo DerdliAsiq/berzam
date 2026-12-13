@@ -1,4 +1,4 @@
-# Berzam: analiz ve plan (v0.3 yazıldı, v0.4 için START bekleniyor)
+# Berzam: analiz ve plan (v0.4 yazıldı)
 
 ## Amaç
 
@@ -130,7 +130,7 @@ Tekrarlar arasında fark 0,2 saniyeden az. Sonuç değişmedi: berzam ayarlı nm
 - Marka araması.
 - Proje klasörü hâlâ `~/gurza`; istenirse adı değiştirilebilir.
 
-## v0.4 planı: TLS uyarıları ve hızlı ağ taraması (START bekliyor)
+## v0.4: TLS uyarıları ve hızlı ağ taraması (yapıldı)
 
 ### Kararlar
 
@@ -186,6 +186,27 @@ Süresi dolmuş veya 30 günden az kalmış sertifika. Kendi imzalı olmak tek b
 `rustls`, `tokio-rustls`, `ring`, `x509-parser`; testte `rcgen`. Hepsinin Debian (sid) kaynak paketi var
 (13.12.2026). Sürüm uyumu ve internetsiz derleme uygulama sırasında doğrulanacak.
 
+### Sonuç (13.12.2026)
+
+- Boş bir `/24` ağın varsayılan taraması 6,2 saniye (önce hesaba göre yaklaşık 14 dakika; o süre ölçülmemişti).
+- Sertifika okuma OpenSSL (TLS 1.3) ve Python (yalnız TLS 1.2) sunucularıyla denendi.
+- Çalışma bağımlılığı ağacı 34'ten 81 satıra çıktı. Yalnız doğrudan eklenen paketlerin Debian
+  karşılığı kontrol edildi; dolaylı olanlar kontrol edilmedi.
+- İlk v0.4 yapımı her taramayı yaklaşık 1,5 saniye yavaşlattı: TLS portunda önce hiç gelmeyecek
+  selamlama, sonra ayrı bir el sıkışma bekleniyordu. Sertifika artık portu açan bağlantıda okunuyor.
+
+Düzeltme sonrası ölçüm (`bench/lab.py`, 65.535 port, ortanca; `*` tek sefer). Her taramada 10 açık
+portun hepsi bulundu:
+
+| Senaryo | berzam | berzam `--syn` | nmap `-T4` | nmap ayarlı |
+|---|---|---|---|---|
+| Temiz ağ | 1,9 sn | 9,9 sn | 1,6 sn | 0,6 sn |
+| 40 ms gecikme, %1 kayıp | 8,1 sn | 10,0 sn | 103 sn* | 6,9 sn |
+| Açık olmayan her port sessiz | 198 sn* | 16,4 sn | 88 sn* | 13,4 sn |
+
+v0.3 ile aynı düzeyde. berzam ayarlı nmap'ten hızlı **değil**. nmap bu ölçümde banner ve
+sertifika okumuyor.
+
 ### Riskler
 
 - Yerel ağ dışında, 11 portun hepsine sessiz kalan cihaz atlanır. Bu yüzden atlanan sayı
@@ -196,18 +217,87 @@ Süresi dolmuş veya 30 günden az kalmış sertifika. Kendi imzalı olmak tek b
 
 TLS 1.2'den eski sürümler, STARTTLS (25, 587, 143), sertifika zinciri doğrulaması, `debian/` klasörü.
 
-## v0.5 taslağı: betik sistemi (v0.4'ten sonra ayrıntılanacak)
+## v0.5 planı: betik sistemi (START bekliyor)
 
-Harici bir taslaktan, seçilen yön: basit kurallar ve kum havuzunda Rhai betikleri.
+### Kararlar (13.12.2026)
 
-- Basit kurallar zaten var: `lang/signatures.txt`. Yeni bir dosya biçimi açılmayacak, gerekirse genişletilecek.
-- Rhai (saf Rust, Debian'da kaynak paketi var: 1.27.0). `--script` verilmedikçe hiçbir betik çalışmaz.
-- Betik yalnızca **taranan cihaza ve porta** bizim verdiğimiz işlevlerle erişir; adres seçemez.
-  Her okuma ve yazma süre ve boyut sınırlıdır. Dosya, işlem ve `import` erişimi yoktur.
-- Sınırlar: işlem sayısı, çağrı derinliği, metin ve dizi boyutu (Rhai'de toplam bellek sınırı ayarı yok).
-- Betik çıktısı temizlenir ve kaynağı belli olacak şekilde port açıklamasının **yanına** yazılır.
-- Yalnızca bilgi toplayan betikler; sömürü betiği yok. Nmap betikleri okunmaz ve kopyalanmaz.
-- İlk adaylar: MySQL sürümü, SMB imzalama, Redis parola durumu.
+- Betikleri hem biz hem kullanıcılar yazar. Motor: Rhai, kapalı alanda.
+- Bizim güvenli kontroller kendiliğinden çalışır (yeni başlayanlar komut bilmeden görsün).
+  Kullanıcının betiği yalnız `--script dosya.rhai` ile çalışır.
+- Bunun sonucu: **varsayılan taramada, 21 portu açık her cihazda parolasız (anonim) FTP girişi
+  denenir** ve bu hedefin kayıtlarında görünür.
+- Öneri (sorulmadı): `--no-checks` bütün kontrolleri kapatır.
+- İlk kontroller: Redis parola durumu (6379), web sayfa başlığı (HTTP portları, 443, 8443),
+  FTP anonim giriş (21), SMB imzalama (445). MySQL sürümü zaten selamlamada geliyor: betik
+  gerekmez, yalnız yazısı temizlenecek (şu an `8.0.36abcdefgh!` gibi görünüyor).
+
+### Çıktı
+
+```
+PORT      DURUM  SERVİS  AÇIKLAMA
+80/tcp    açık   http    Web sayfası  [nginx]  «Modem yönetim paneli»
+6379/tcp  açık   redis   Redis veritabanı
+         ! Parola istemiyor: bu porta ulaşan herkes verileri okuyabilir.
+```
+
+Sorun varsa portun altında `!` satırı, bilgi varsa satırın sonunda. Betik sonucu port
+açıklamasının yerine geçmez. `--json` içinde her portta `scripts` alanı (ad, düzey, metin).
+Bizim metinler üç dildedir; kullanıcı betiğinin metni olduğu gibi, betiğin adıyla gösterilir.
+
+### Betik yapısı
+
+- Bizim kontroller de `.rhai` dosyasıdır (`scripts/`, programa gömülü): aynı arayüzü kullanır ve
+  kullanıcıya örnek olur.
+- Her betik `fn ports()` ve `fn check()` tanımlar.
+- Arayüz küçük tutulur: `send`, `recv`, `http_get`, `warn`, `info`. Adres ve port seçilemez;
+  yalnız o an taranan porta bağlanılır.
+
+### Kontroller nerede çalışır
+
+- Portu açan bağlantı üzerinde, `scan::identify` içinde. Kontrolün sahiplendiği portta boş yere
+  selamlama beklemenin yerini alır; tarama bitince ayrı bir aşama yoktur (v0.4'teki yavaşlama
+  buradan gelmişti). Bir kontrolün tamamı tek `--timeout` ile sınırlıdır.
+- Rhai eşzamanlıdır: bağlantı `into_std()` ile devredilir ve betik `spawn_blocking` içinde çalışır.
+- Sayfa başlığı ayrı istek açmaz: var olan `HEAD` yerine tek `GET` gönderilir; `Server` başlığı ve
+  `<title>` boyutu sınırlı tek okumadan alınır (şifreli portlarda TLS bağlantısının içinde).
+- Bizim betikler metin değil anahtar verir (`warn("redis_no_auth")`); karşılığı `lang/*.txt`
+  dosyalarındadır ve `every_language_is_complete` testi bunları da kapsar.
+- Redis'e yalnız `PING` gönderilir, `AUTH` veya `INFO` gönderilmez. `+PONG`: parola yok.
+  `-NOAUTH`: parola var. `-DENIED` (korumalı kip): "parolasız" sayılmaz; metin Redis belgesinden
+  doğrulanacak.
+
+### Güvenlik
+
+- `Engine::new_raw()` ve yalnız gereken paketler; `unchecked` özelliği açılmaz; `eval` ve
+  `import` kapalıdır. Dosya ve işlem erişimi yoktur.
+- İşlem sayısı, çağrı derinliği, metin ve dizi boyutu sınırlıdır. Rhai'de toplam bellek sınırı yok.
+- Süre sınırı hem betiğe (`on_progress`) hem her okuma ve yazmaya konur.
+- `print` ve `debug` doğrudan ekrana yazamaz; her metin banner gibi temizlenir.
+- **Kullanıcı betiği hedef porta istediği baytı gönderebilir.** Kapalı alan taramayı yapan
+  bilgisayarı korur, hedefi korumaz. README bunu açıkça söyler. Depoya yalnız bilgi toplayan
+  betik alınır; sömürü ve parola deneme betiği alınmaz.
+- FTP anonim kontrolü bir giriş denemesidir ve hedefin kayıtlarında görünür.
+- SMB isteği yalnız Microsoft'un MS-SMB2 belgesinden yazılır. Nmap betikleri okunmaz.
+
+### Adımlar
+
+1. Motor ve kapalı alan; sınırların her biri için önce başarısız test.
+2. Redis ve sayfa başlığı kontrolleri; çıktı, JSON, üç dil.
+3. FTP anonim ve SMB imzalama.
+4. `--script`, `--no-checks`, betik yazma kılavuzu (`scripts/README.md`), MySQL yazısı.
+5. `bench/` ile hız ölçümü (hedef: temiz ağda varsayılan tarama yaklaşık 1,9 saniyede kalır),
+   belgeler, 0.5.0.
+
+### Maliyet ve riskler
+
+- `rhai` 1.27.0 kilit dosyasına yaklaşık 33 paket ekler (bir kısmı Linux'ta derlenmez), C derleme
+  aracı eklemez. Debian'da `rhai` kaynak paketi var; dolaylı paketler kontrol edilmedi.
+- Kontroller açık porta fazladan bağlantı açar; süre `--timeout` ile sınırlı ve eşzamanlıdır.
+
+### Kapsam dışı
+
+Betik kategorileri ve ad kalıpları, betik indirme deposu, zafiyet ve parola deneme betikleri,
+Nmap NSE uyumluluğu.
 
 ## Teknik tercihler
 
@@ -252,6 +342,9 @@ Kabul garanti değil; inceleme de uzun sürebilir.
 - Asıl emek tarayıcıda değil, doğru ve sade açıklamaları yazıp çevirmekte
 - Yanlış veya korkutucu açıklama yeni başlayanı yanıltır: metinler incelenmeli
 - Aşırı eşzamanlılık port kaçırır veya küçük ağ cihazlarını zorlar: güvenli varsayılan gerekli
+
+- `rustls`, `ring` sağlayıcısını 0.23.48'den beri "eski" sayıyor (kuantum sonrası anahtar değişimi yok).
+  İleride kaldırılırsa `aws-lc-rs` gerekir; o da C derleyicisi ister ve Debian paketlemesini zorlaştırır.
 
 ## İlk sürüm için kabul edilen kararlar
 

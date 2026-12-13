@@ -2,7 +2,8 @@
 """Speed and accuracy benchmark between two throwaway network namespaces.
 
 Needs unshare, nsenter, ip, nft, tc with netem, and nmap. Root is not needed, and
-only 10.9.0.0/24 inside the new namespaces is scanned. Each scan runs 3 times. About 11 minutes:
+only 10.9.0.0/24 inside the new namespaces is scanned. Each scan runs 3 times. About 11 minutes; with
+--only-discovery only the host discovery check runs:
 
     cargo build --release
     unshare -rn sh -c 'ip link set lo up && python3 -I bench/lab.py "$PWD/target/release/berzam"'
@@ -17,7 +18,7 @@ socks = []
 for p in [22, 80, 443, 1234, 5432, 8080, 20000, 40000, 55555, 65535]:
     s = socket.socket(); s.bind(("0.0.0.0", p)); s.listen(128); socks.append(s)
 print("ready", flush=True)
-time.sleep(600)
+time.sleep(3600)  # outlives the whole run; killed at the end
 '''
 peer = subprocess.Popen(["unshare", "-n", "python3", "-I", "-c", server], stdout=subprocess.PIPE, text=True)
 try:
@@ -51,21 +52,30 @@ try:
         print(f"{name:14} median {statistics.median(times):7.2f}s  min {times[0]:7.2f}  max {times[-1]:7.2f}"
               f"  n={len(times)}  missed={sorted(missed)}", flush=True)
     print(sh("nmap --version").stdout.splitlines()[0])
-    full = f"{BERZAM} {TARGET} -p 1-65535 --json"
-    nmap = f"nmap -sS -Pn -n -p 1-65535 {TARGET}"
-    def all_runs(label):
-        print(f"--- {label}", flush=True)
-        run("berzam connect", full)
-        run("berzam --syn", full + " --syn")
-        run("nmap -T4", nmap + " -T4")
-        run("nmap ayarli", nmap + " --min-rate 10000 --max-retries 1")
-    all_runs("temiz ag")
-    assert sh(n + "tc qdisc add dev v1 root netem delay 20ms loss 1%").returncode == 0
-    sh("tc qdisc add dev v0 root netem delay 20ms")
-    all_runs("40ms gecikme, %1 kayip")
-    sh(n + "tc qdisc del dev v1 root"); sh("tc qdisc del dev v0 root")
-    ports = ",".join(map(str, sorted(want)))
-    assert sh(n + f"nft add rule ip t in tcp dport != '{{{ports}}}' drop").returncode == 0
-    all_runs("guvenlik duvarli cihaz (acik olmayan her port sessiz)")
+    if "--only-discovery" not in sys.argv:
+        full = f"{BERZAM} {TARGET} -p 1-65535 --json"
+        nmap = f"nmap -sS -Pn -n -p 1-65535 {TARGET}"
+        def all_runs(label):
+            print(f"--- {label}", flush=True)
+            run("berzam connect", full)
+            run("berzam --syn", full + " --syn")
+            run("nmap -T4", nmap + " -T4")
+            run("nmap ayarli", nmap + " --min-rate 10000 --max-retries 1")
+        all_runs("temiz ag")
+        assert sh(n + "tc qdisc add dev v1 root netem delay 20ms loss 1%").returncode == 0
+        sh("tc qdisc add dev v0 root netem delay 20ms")
+        all_runs("40ms gecikme, %1 kayip")
+        sh(n + "tc qdisc del dev v1 root"); sh("tc qdisc del dev v0 root")
+        ports = ",".join(map(str, sorted(want)))
+        assert sh(n + f"nft add rule ip t in tcp dport != '{{{ports}}}' drop").returncode == 0
+        all_runs("guvenlik duvarli cihaz (acik olmayan her port sessiz)")
+    # Host discovery: the peer drops everything here, so only ARP can show it exists.
+    assert sh(n + "nft add rule ip t in ip protocol tcp drop").returncode == 0
+    r = sh(f"{BERZAM} 10.9.0.0/29 -p 22,80 --json")
+    report = json.loads(r.stdout)
+    hosts = {p["ip"] for p in report["ports"]}
+    print(f"--- cihaz bulma /29: taranan={sorted(hosts)} atlanan={report['skipped_hosts']}")
+    assert TARGET in hosts, "a firewalled neighbour was skipped"
+    assert report["skipped_hosts"] == 4, "empty addresses should be skipped"
 finally:
     peer.kill()

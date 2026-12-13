@@ -1,5 +1,5 @@
 use berzam::lang::{self, Lang};
-use berzam::{output, parse, scan};
+use berzam::{discovery, output, parse, scan, tls};
 use clap::Parser;
 use std::io::{ErrorKind, Write};
 use std::net::{IpAddr, Ipv4Addr};
@@ -21,6 +21,9 @@ struct Args {
     /// Explain one port in detail, without scanning
     #[arg(long, value_name = "PORT", conflicts_with = "target")]
     explain: Option<u16>,
+    /// In a network, scan every address, also those that show no sign of life
+    #[arg(long)]
+    all_hosts: bool,
     /// Half open (SYN) scan. Needs root or CAP_NET_RAW, else scans normally
     #[arg(long)]
     syn: bool,
@@ -59,6 +62,13 @@ fn print(text: &str) {
     let _ = writeln!(std::io::stdout(), "{}", text.trim_end());
 }
 
+fn warn_if_long(probes: usize, opts: &scan::Options, lang: Lang, ipv4: bool) {
+    let worst = scan::worst_case(probes, opts);
+    if let Some(warning) = output::long_scan(worst, lang, ipv4) {
+        eprintln!("{warning}");
+    }
+}
+
 async fn resolve(target: &str) -> Option<Vec<IpAddr>> {
     if target.contains('/') {
         return Some(parse::cidr(target)?.into_iter().map(IpAddr::V4).collect());
@@ -91,10 +101,14 @@ async fn main() -> ExitCode {
         let Some((short, detail)) = lang.port(port) else {
             return fail("unknown_port");
         };
-        print(&format!(
+        let mut text = format!(
             "{port}/tcp  {}\n{short}\n\n{detail}",
             lang::service(port).unwrap_or("?")
-        ));
+        );
+        if tls::PORTS.contains(&port) {
+            text = format!("{text}\n{}", lang.text("tls_note"));
+        }
+        print(&text);
         return ExitCode::SUCCESS;
     }
     let Some(target) = &args.target else {
@@ -116,12 +130,26 @@ async fn main() -> ExitCode {
         return fail("bad_target");
     };
 
-    let opts = scan::Options {
+    let mut opts = scan::Options {
         timeout: Duration::from_millis(args.timeout),
         concurrency: (args.concurrency as usize)
             .min(file_limit().map_or(500, |n| n.saturating_sub(64))),
-        keep_all: ips.len() * ports.len() <= 20,
+        keep_all: false,
+        banners: true,
+        // A name, unlike an address, is something the server can choose a certificate by.
+        // shortcut: leaked once per run; the program exits afterwards.
+        sni: (!target.contains('/') && target.parse::<IpAddr>().is_err())
+            .then(|| &*target.clone().leak()),
     };
+    let ipv4 = ips.iter().all(IpAddr::is_ipv4);
+    let addresses = ips.len();
+    let ips = if addresses > 1 && !args.all_hosts {
+        warn_if_long(addresses * discovery::PORTS.len(), &opts, lang, ipv4);
+        discovery::find(&ips, &opts, args.syn.then_some(args.rate)).await
+    } else {
+        ips
+    };
+    opts.keep_all = ips.len() * ports.len() <= 20;
     let mut half_open = None;
     if args.syn {
         let v4: Option<Vec<Ipv4Addr>> = ips
@@ -142,24 +170,21 @@ async fn main() -> ExitCode {
             },
         }
     }
-    let result = match half_open {
+    let mut result = match half_open {
         Some(result) => result,
         None => {
-            let worst = scan::worst_case(ips.len() * ports.len(), &opts);
-            let ipv4 = ips.iter().all(IpAddr::is_ipv4);
-            if let Some(warning) = output::long_scan(worst, lang, ipv4) {
-                eprintln!("{warning}");
-            }
+            warn_if_long(ips.len() * ports.len(), &opts, lang, ipv4);
             scan::scan(&ips, &ports, &opts).await
         }
     };
+    result.skipped_hosts = addresses - ips.len();
     if args.json {
         print(&output::json(&result, lang));
     } else {
         print(&output::table(
             &result,
             lang,
-            ips.len() > 1,
+            addresses > 1,
             args.ports.is_none().then_some(target.as_str()),
         ));
     }

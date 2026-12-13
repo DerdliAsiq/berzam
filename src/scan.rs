@@ -1,11 +1,12 @@
 use crate::syn;
+use crate::tls;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::time::{sleep, timeout, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -20,6 +21,7 @@ pub struct Finding {
     pub port: u16,
     pub state: State,
     pub banner: Option<String>,
+    pub cert: Option<crate::tls::Cert>,
 }
 
 #[derive(Debug, Default)]
@@ -27,6 +29,8 @@ pub struct Scan {
     pub found: Vec<Finding>,
     pub closed: usize,
     pub filtered: usize,
+    /// Addresses that answered nothing at all and were not scanned.
+    pub skipped_hosts: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -35,6 +39,10 @@ pub struct Options {
     pub concurrency: usize,
     /// Also list closed and filtered ports in `found`, not only count them.
     pub keep_all: bool,
+    /// Ask open ports what they are: greetings and certificates.
+    pub banners: bool,
+    /// The scanned host name, sent in TLS handshakes.
+    pub sni: Option<&'static str>,
 }
 
 /// Ports where the server waits for the client to speak first, in plain HTTP.
@@ -59,7 +67,7 @@ pub fn banner_from(bytes: &[u8]) -> Option<String> {
     Some(first)
 }
 
-fn clean(line: &str) -> String {
+pub(crate) fn clean(line: &str) -> String {
     line.chars()
         .filter(|&c| {
             !c.is_control()
@@ -96,23 +104,48 @@ async fn read_banner(stream: &mut TcpStream, port: u16, wait: Duration) -> Optio
     timeout(wait, exchange).await.ok().flatten()
 }
 
+/// What the open port says about itself. Takes at most one `opts.timeout`.
+async fn identify(mut stream: TcpStream, finding: &mut Finding, opts: Options) {
+    let port = finding.port;
+    if !tls::PORTS.contains(&port) {
+        finding.banner = read_banner(&mut stream, port, opts.timeout).await;
+        return;
+    }
+    // In TLS the client speaks first: waiting for a greeting would be time lost.
+    let deadline = Instant::now() + opts.timeout;
+    let http = tls::HTTPS_PORTS.contains(&port);
+    if let Some((cert, banner)) = tls::read_on(stream, opts.sni, http, opts.timeout).await {
+        finding.cert = Some(cert);
+        finding.banner = banner;
+    } else if let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        // Refused at once, so it may not be TLS at all (SSH on 443): ask again, plainly.
+        let addr = SocketAddr::new(finding.ip, port);
+        if let Ok(Ok(mut again)) = timeout(left, TcpStream::connect(addr)).await {
+            finding.banner = read_banner(&mut again, port, left).await;
+        }
+    }
+}
+
 async fn probe(addr: SocketAddr, opts: Options) -> Finding {
     let mut finding = Finding {
         ip: addr.ip(),
         port: addr.port(),
         state: State::Filtered,
         banner: None,
+        cert: None,
     };
     // shortcut: one attempt per silent port, add --retries if slow networks lose ports.
     for _ in 0..50 {
         match timeout(opts.timeout, TcpStream::connect(addr)).await {
-            Ok(Ok(mut stream)) => {
+            Ok(Ok(stream)) => {
                 // Connecting to a free local port can reach our own socket: not a service.
                 if stream.local_addr().ok() == Some(addr) {
                     finding.state = State::Closed;
                 } else {
                     finding.state = State::Open;
-                    finding.banner = read_banner(&mut stream, addr.port(), opts.timeout).await;
+                    if opts.banners {
+                        identify(stream, &mut finding, opts).await;
+                    }
                 }
             }
             Ok(Err(e)) if e.kind() == ErrorKind::ConnectionRefused => finding.state = State::Closed,
@@ -158,6 +191,7 @@ pub async fn scan_syn(
             port: target.port(),
             state,
             banner: None,
+            cert: None,
         };
         if state != State::Open {
             result.add(finding, opts.keep_all);
@@ -170,8 +204,12 @@ pub async fn scan_syn(
         }
         let opts = *opts;
         banners.spawn(async move {
-            let banner = probe(SocketAddr::V4(target), opts).await.banner;
-            Finding { banner, ..finding }
+            let seen = probe(SocketAddr::V4(target), opts).await;
+            Finding {
+                banner: seen.banner,
+                cert: seen.cert,
+                ..finding
+            }
         });
     }
     while let Some(done) = banners.join_next().await {

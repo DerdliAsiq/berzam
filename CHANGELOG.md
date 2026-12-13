@@ -2,6 +2,13 @@
 
 Versions are `MAJOR.MINOR.PATCH`. Before 1.0, MINOR adds features and PATCH only fixes bugs.
 
+## 0.4.0 - 2026-12-13
+
+- Open TLS ports: the certificate is read; the table warns if it has expired or expires within
+  30 days. All fields are in `--json`. HTTPS ports also report the server's name.
+- Networks: addresses with no sign of life are skipped and counted; `--all-hosts` scans them all.
+- New dependencies: `rustls` (with `ring`), `tokio-rustls`, `x509-parser`.
+
 ## 0.3.0 - 2026-12-13
 
 - The full scan hint is shown only for a single host that answered.

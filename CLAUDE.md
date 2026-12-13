@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Current state
 
-Versions 0.1 to 0.3 are implemented. New product work is planned in `PLAN.md` first and waits for the user to write START. `sorunlar.md` (local, never committed) is a review of the documents only, under the old name Gurza; check its claims against the code. `PLAN.md` (in Turkish) holds the scope of each version. Published at https://github.com/DerdliAsiq/berzam, branch `main`.
+Versions 0.1 to 0.4 are implemented. New product work is planned in `PLAN.md` first and waits for the user to write START. `sorunlar.md` (local, never committed) is a review of the documents only, under the old name Gurza; check its claims against the code. `PLAN.md` (in Turkish) holds the scope of each version. Published at https://github.com/DerdliAsiq/berzam, branch `main`.
 
 The user writes Turkish; reply in Turkish.
 
@@ -33,6 +33,8 @@ Texts are not in the code: `lang/{tr,az,en}.txt` hold `key=value` lines, where a
 
 `syn.rs` is the `--syn` engine (raw socket, IPv4): paced SYNs, a second pass for silent ports, replies checked against a per-run cookie. `scan::scan_syn` then connects to open ports for banners; without `CAP_NET_RAW` `main.rs` falls back to the connect scan. `lang/signatures.txt` (our own `port=text` hints) lets a banner override the port number's explanation (`lang::identify`).
 
+For more than one address `discovery.rs` first keeps those that answer on a few ports or have a complete ARP entry. On `tls::PORTS` the probe does a TLS handshake instead of waiting for a greeting (`scan::identify`, one `--timeout` in all); a quick failure means it is asked again in plain text, so SSH on 443 is still recognised. The verifier accepts everything because the certificate is only displayed. Discovery sets `banners: false`: it only needs to know who is there. Loopback cannot show a silent or missing host, so discovery is checked end to end by `bench/lab.py`.
+
 `cargo test` passes without `CAP_NET_RAW` by skipping the SYN test, so use the `unshare` command after touching `syn.rs`.
 
 ## Versions
@@ -44,5 +46,5 @@ Texts are not in the code: `lang/{tr,az,en}.txt` hold `key=value` lines, where a
 - Never copy or read Nmap's `nmap-service-probes` or `nmap-os-db`: they are under the NPSL. `lang/services.txt` is a hand-written list of common service names, not all of them IANA names.
 - Banner text comes from the scanned host and is untrusted: strip terminal control characters before printing.
 - Automated tests scan only listeners they open on `127.0.0.1`.
-- Keep dependencies few and the build working offline, for Debian packaging. Kali needs tagged releases, not a git head.
+- Keep dependencies few and the build working offline, for Debian packaging. Stay on versions Debian ships, and keep `default-features = false` on `rustls`, `tokio-rustls` and `rcgen`: their defaults pull in `aws-lc-rs`, which needs a C toolchain. Kali needs tagged releases, not a git head.
 - A speed comparison (against RustScan and `nmap -T4`, all 65,535 ports) must compare the number of open ports found, not only the time.

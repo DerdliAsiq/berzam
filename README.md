@@ -10,6 +10,7 @@ cargo build --release
 ./target/release/berzam 192.168.1.1
 ./target/release/berzam 192.168.1.0/24 -p 22,80,443 --lang az
 ./target/release/berzam --explain 3389 --lang tr
+./target/release/berzam 192.168.1.0/24 --all-hosts
 sudo ./target/release/berzam 192.168.1.1 -p 1-65535 --syn
 ```
 
@@ -23,14 +24,36 @@ sudo ./target/release/berzam 192.168.1.1 -p 1-65535 --syn
 root or `CAP_NET_RAW`; without it Berzam says so and scans normally. It pays off on
 hosts whose firewall drops packets. On a quiet local network the normal scan is faster.
 
-## Limits of version 0.3
+## Certificates
+
+On open TLS ports (443, 993, 8443 and others) the certificate is read, not verified. The table
+mentions it only if it has expired or expires within 30 days. No warning does not mean the
+connection is safe.
+
+## Networks
+
+For more than one address, Berzam first tries a few common ports. An address that neither answers
+nor appears in the local ARP table is skipped, and the number skipped is printed. Outside the local
+network this can miss a device behind a strict firewall: use `--all-hosts`.
+
+## Limits of version 0.4
 
 - No UDP or operating system detection. SYN scan is IPv4 only.
 - After a SYN scan, open ports get one full connection to read the banner.
 - A silent port is tried once (twice with `--syn`). On a lossy network raise `--timeout`.
-- No TLS: services on ports such as 443 show no banner, and the table says so.
+- TLS older than 1.2 and STARTTLS (ports 25, 587, 143) are not read.
 - `--help` and option errors are in English.
 - The port explanations have not yet been reviewed by native speakers.
+
+## Çeviri incelemesine yardım edin
+
+Türkçe açıklamalar henüz ana dili Türkçe olan biri tarafından incelenmedi. `lang/tr.txt` dosyasında
+yanlış, korkutucu veya anlaşılmaz bir satır görürseniz bir issue açın ya da düzeltme gönderin.
+
+## Tərcüməni yoxlamağa kömək edin
+
+Azərbaycanca izahları hələ ana dili Azərbaycan dili olan biri yoxlamayıb. `lang/az.txt` faylında
+səhv, qorxuducu və ya anlaşılmaz sətir görsəniz, issue açın və ya düzəliş göndərin.
 
 ## Adding a language
 

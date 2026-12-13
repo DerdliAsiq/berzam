@@ -1,10 +1,20 @@
 use crate::lang::{self, Lang};
 use crate::scan::{Scan, State};
+use crate::tls::{self, Cert};
 use serde_json::json;
 use std::time::Duration;
 
-/// Ports that expect TLS, which we do not speak, so they send us nothing to read.
-const TLS_PORTS: [u16; 11] = [443, 465, 636, 990, 993, 995, 2376, 5986, 6443, 8443, 10250];
+/// What a beginner should hear about a certificate, if anything.
+fn cert_problem(cert: &Cert, lang: Lang) -> Option<String> {
+    match cert.days_left {
+        ..0 => Some(lang.text("cert_expired").to_string()),
+        0..=30 => Some(
+            lang.text("cert_expiring")
+                .replace("{d}", &cert.days_left.to_string()),
+        ),
+        _ => None,
+    }
+}
 
 fn state_key(state: State) -> &'static str {
     match state {
@@ -26,6 +36,7 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
         let mut rows = vec![["col_port", "col_state", "col_service", "col_explanation"]
             .map(|k| lang.text(k).to_string())];
         let mut banners = vec![None];
+        let mut problems = vec![None];
         let mut hosts = vec![lang.text("col_host").to_string()];
         for f in &scan.found {
             let id = lang::identify(f.port, f.banner.as_deref());
@@ -37,8 +48,11 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
                     .map_or(lang.text("unknown_port"), |p| p.0)
                     .to_string(),
             ]);
-            let unread =
-                f.state == State::Open && f.banner.is_none() && TLS_PORTS.contains(&f.port);
+            let unread = f.state == State::Open
+                && f.banner.is_none()
+                && f.cert.is_none()
+                && tls::PORTS.contains(&f.port);
+            problems.push(f.cert.as_ref().and_then(|c| cert_problem(c, lang)));
             banners.push(match f.banner.as_deref() {
                 None if unread => Some(lang.text("tls_no_banner")),
                 banner => banner,
@@ -48,7 +62,8 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
         let width = |i: usize| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0);
         let widths = [width(0), width(1), width(2)];
         let host_width = hosts.iter().map(|h| h.chars().count()).max().unwrap_or(0);
-        for ((row, banner), host) in rows.iter().zip(&banners).zip(&hosts) {
+        let lines = rows.iter().zip(&banners).zip(&hosts).zip(&problems);
+        for (((row, banner), host), problem) in lines {
             if show_host {
                 out += &cell(host, host_width);
             }
@@ -60,6 +75,9 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
                 out += &format!("  [{banner}]");
             }
             out.push('\n');
+            if let Some(problem) = problem {
+                out += &format!("         ! {problem}\n");
+            }
         }
         out.push('\n');
     }
@@ -78,6 +96,11 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
         lang.text("filtered"),
         scan.filtered
     );
+    if scan.skipped_hosts > 0 {
+        let skipped = lang.text("skipped");
+        out += &skipped.replace("{n}", &scan.skipped_hosts.to_string());
+        out.push('\n');
+    }
     let explainable = open
         .iter()
         .map(|f| lang::identify(f.port, f.banner.as_deref()))
@@ -91,7 +114,7 @@ pub fn table(scan: &Scan, lang: Lang, show_host: bool, common_only: Option<&str>
         );
     } else if !open.is_empty() {
         out += &format!("{}\n", lang.text("not_a_vuln"));
-    } else if scan.closed == 0 && scan.filtered > 0 {
+    } else if scan.closed == 0 && (scan.filtered > 0 || scan.skipped_hosts > 0) {
         out += &format!("{}\n", lang.text("no_answer"));
     } else {
         out += &format!("{}\n", lang.text("none_open"));
@@ -138,10 +161,22 @@ pub fn json(scan: &Scan, lang: Lang) -> String {
                 "state": state_key(f.state),
                 "service": lang::service(id),
                 "banner": f.banner,
+                "cert": f.cert.as_ref().map(|c| json!({
+                    "name": c.name,
+                    "issuer": c.issuer,
+                    "self_signed": c.self_signed,
+                    "expires_in_days": c.days_left,
+                    "tls": c.version,
+                })),
                 "explanation": lang.port(id).map(|p| p.0),
             })
         })
         .collect();
-    let report = json!({ "ports": ports, "closed": scan.closed, "filtered": scan.filtered });
+    let report = json!({
+        "ports": ports,
+        "closed": scan.closed,
+        "filtered": scan.filtered,
+        "skipped_hosts": scan.skipped_hosts,
+    });
     serde_json::to_string_pretty(&report).expect("plain JSON values")
 }
