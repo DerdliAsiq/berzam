@@ -5,6 +5,9 @@ Needs unshare, nsenter, ip, nft, tc with netem, and nmap. Root is not needed, an
 only 10.9.0.0/24 inside the new namespaces is scanned. Each scan runs 3 times. About 11 minutes; with
 --only-discovery only the host discovery check runs:
 
+For quick experiments, --try "ARGS" (repeatable) runs only berzam with those extra arguments, and
+--only temiz,kayip,duvar picks the networks.
+
     cargo build --release
     unshare -rn sh -c 'ip link set lo up && python3 -I bench/lab.py "$PWD/target/release/berzam"'
 """
@@ -13,6 +16,8 @@ BERZAM, TARGET = sys.argv[1], "10.9.0.2"
 # Optional comparison: --rustscan /path/to/rustscan (port discovery only, no banners).
 RUSTSCAN = sys.argv[sys.argv.index("--rustscan") + 1] if "--rustscan" in sys.argv else None
 REPEAT = 3
+TRY = [sys.argv[i + 1] for i, a in enumerate(sys.argv) if a == "--try"]
+ONLY = sys.argv[sys.argv.index("--only") + 1].split(",") if "--only" in sys.argv else ["temiz", "kayip", "duvar"]
 def sh(cmd): return subprocess.run(cmd, shell=True, capture_output=True, text=True)
 server = '''
 import socket, sys, time
@@ -61,22 +66,29 @@ try:
     if "--only-discovery" not in sys.argv:
         full = f"{BERZAM} {TARGET} -p 1-65535 --json"
         nmap = f"nmap -sS -Pn -n -p 1-65535 {TARGET}"
-        def all_runs(label):
+        def all_runs(key, label):
+            if key not in ONLY:
+                return
             print(f"--- {label}", flush=True)
+            if TRY:
+                for extra in TRY:
+                    ports = "" if "-p " in extra else "-p 1-65535"
+                    run(extra or "(varsayilan)", f"{BERZAM} {TARGET} {ports} --json {extra}")
+                return
             run("berzam connect", full)
             run("berzam --syn", full + " --syn")
             run("nmap -T4", nmap + " -T4")
             run("nmap ayarli", nmap + " --min-rate 10000 --max-retries 1")
             if RUSTSCAN:
                 run("rustscan", f"{RUSTSCAN} -a {TARGET} -r 1-65535 -g -n")
-        all_runs("temiz ag")
+        all_runs("temiz", "temiz ag")
         assert sh(n + "tc qdisc add dev v1 root netem delay 20ms loss 1%").returncode == 0
         sh("tc qdisc add dev v0 root netem delay 20ms")
-        all_runs("40ms gecikme, %1 kayip")
+        all_runs("kayip", "40ms gecikme, %1 kayip")
         sh(n + "tc qdisc del dev v1 root"); sh("tc qdisc del dev v0 root")
         ports = ",".join(map(str, sorted(want)))
         assert sh(n + f"nft add rule ip t in tcp dport != '{{{ports}}}' drop").returncode == 0
-        all_runs("guvenlik duvarli cihaz (acik olmayan her port sessiz)")
+        all_runs("duvar", "guvenlik duvarli cihaz (acik olmayan her port sessiz)")
     # Host discovery: the peer drops everything here, so only ARP can show it exists.
     assert sh(n + "nft add rule ip t in ip protocol tcp drop").returncode == 0
     r = sh(f"{BERZAM} 10.9.0.0/29 -p 22,80 --json")

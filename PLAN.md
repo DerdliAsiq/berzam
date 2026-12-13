@@ -1,4 +1,4 @@
-# Berzam: analiz ve plan (v0.5 yazıldı)
+# Berzam: analiz ve plan (v0.6 yazıldı)
 
 ## Amaç
 
@@ -327,6 +327,51 @@ Nmap NSE uyumluluğu.
 - SMB isteğinde `ClientGuid` sıfır. MS-SMB2 "istemcinin ürettiği bir GUID" diyor, sıfır olamayacağını
   söylemiyor; gerçek sunucuda denenmeli.
 
+## v0.6: hız ve güvenilirlik
+
+### Ölçüm (13.12.2026, temiz ağ, v0.5.0)
+
+Varsayılan 1,92 sn; `--timeout 300` ile 0,73 sn; sessiz port hariç 1,91 sn; `--concurrency 4500`
+ile 1,95 sn. Süreyi eşzamanlılık değil, iki ayrı 1,5 saniyelik bekleme belirliyor: sessiz porta
+bağlanma ve selamlamayan açık port.
+
+### Tasarım
+
+- **Bağlanma süresi** cihaz cevap verdikçe ölçülür (RFC 6298 hesabı) ve beklemedeki yoklamalar da
+  kısalır. Alt sınır `max(timeout/5, 300 ms)`, üst sınır `--timeout`. Hiç cevap vermeyen cihazda
+  eski davranış aynen kalır.
+- **Yeniden sorma:** 1 saniyeden az beklenen sessiz port bir kez daha sorulur. Daha uzun beklemede
+  çekirdek SYN'i zaten tekrarlıyor; böylece her sessiz port en az iki SYN alır (bugünkü gibi).
+- **Selamlama bekleme:** `max(timeout/3, 500 ms)`, en çok `timeout`. Yalnız sunucunun önce
+  konuştuğu portlarda; HTTP, TLS ve betikler tam süreyi korur.
+- **Açık dosya sınırı** izin verilen en yükseğe çıkarılır. Eşzamanlılık varsayılanı ölçümle seçilir.
+- **`--syn`:** yeniden sorulan tur kayıp SYN bulursa (yanıt hangi tura ait, onay numarasından
+  belli) hız yarıya iner ve bir tur daha sorulur; en çok 4 tur.
+- **Bozuk veri testleri:** testlerin içinde küçük bir rastgele üreteç; yeni bağımlılık yok.
+
+Hedef süreler (temiz 1 sn, kayıplı 4 sn, güvenlik duvarlı 25 sn) **varsayılan connect taraması**
+içindir.
+
+### v0.6 sonucu (13.12.2026)
+
+`bench/lab.py`, 65.535 port, ortanca, üç tekrar; her taramada 10 açık portun hepsi bulundu.
+nmap sütunları aynı düzenekteki v0.5 ölçümünden.
+
+| Senaryo | hedef | berzam 0.5 | berzam 0.6 | berzam `--syn` | nmap `-T4` | nmap ayarlı |
+|---|---|---|---|---|---|---|
+| Temiz ağ | 1 sn | 1,9 sn | **1,6 sn** | 9,9 sn | 1,6 sn | 0,6 sn |
+| 40 ms gecikme, %1 kayıp | 4 sn | 8,1 sn | **2,3 sn** | 13,0 sn | 106 sn | 6,9 sn |
+| Açık olmayan her port sessiz | 25 sn | 198 sn | **20,0 sn** | 16,4 sn | 88 sn | 13,4 sn |
+
+- **Temiz ağ hedefi tutmadı.** Düzenekte 80, 443 ve 8080 HTTP ya da TLS isteğine hiç cevap
+  vermiyor ve 1,5 sn bekleniyor; bu üçü çıkınca 1,05 sn. Yavaş modem sayfalarının adı kaçmasın diye
+  web beklemesi kısaltılmadı.
+- `--syn` kayıplı ağda 10 sn'den 13 sn'ye çıktı: kayıp bulunca yavaşlayıp bir tur daha soruyor.
+- Eşzamanlılık 2000 seçildi: kayıplı ağda 500'de 6,5 sn, 1000'de 3,9 sn, 2000'de 2,8 sn; 4500
+  daha hızlı ama üç taramanın birinde port kaçırdı.
+- Berzam ayarlı nmap'ten hâlâ hızlı **değil** (temiz ve güvenlik duvarlı ağda).
+- Zayıf bir ev modeminde 2000 eşzamanlı bağlantı **denenmedi**; sanal ağ bunu göstermez.
+
 ## Yol haritası (v0.6 – 1.0)
 
 13.12.2026'da "sonraki özellikleri sormadan planla" isteğiyle yazıldı. Buradaki seçimler
@@ -336,7 +381,7 @@ Nmap NSE uyumluluğu.
 Sıranın gerekçesi: Kali çakışmaya bakıyor, bizim farkımız açıklama. Önce hız açığı kapanır (ilk
 itiraz o olur), sonra yeni başlayanın "peki ne yapayım?" sorusu cevaplanır.
 
-### v0.6: hız ve güvenilirlik
+### v0.6: hız ve güvenilirlik (yapıldı)
 
 - Eşzamanlılık varsayılanı yükseltilir, açık dosya sınırı izin verilen en yükseğe çıkarılır. Sayı
   ölçümle seçilir: 1000, 2000 ve 4500 denenir, kayıplı ağda hiç port kaçırmayan en hızlısı alınır.

@@ -40,11 +40,11 @@ struct Args {
     /// Machine readable output
     #[arg(long)]
     json: bool,
-    /// Wait per port, in milliseconds
+    /// Longest wait per port, in milliseconds; shorter once the host has answered
     #[arg(long, default_value_t = 1500, value_parser = clap::value_parser!(u64).range(1..=60_000))]
     timeout: u64,
     /// Connections open at the same time
-    #[arg(long, default_value_t = 500, value_parser = clap::value_parser!(u16).range(1..=10_000))]
+    #[arg(long, default_value_t = 2000, value_parser = clap::value_parser!(u16).range(1..=10_000))]
     concurrency: u16,
 }
 
@@ -55,13 +55,27 @@ fn system_lang() -> Lang {
     lang::from_locale(&locale.unwrap_or_default())
 }
 
-/// The soft limit on open files, so that we do not ask for more sockets than we get.
-fn file_limit() -> Option<usize> {
-    let limits = std::fs::read_to_string("/proc/self/limits").ok()?;
-    let line = limits
-        .lines()
-        .find_map(|l| l.strip_prefix("Max open files"))?;
-    line.split_whitespace().next()?.parse().ok()
+/// Raises the soft limit on open files to the hard one and returns it, so that we
+/// do not ask for more sockets than we get.
+fn open_file_limit() -> Option<usize> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: both calls only read or write the struct passed to them.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+            return None;
+        }
+        let raised = libc::rlimit {
+            rlim_cur: limit.rlim_max,
+            ..limit
+        };
+        if libc::setrlimit(libc::RLIMIT_NOFILE, &raised) == 0 {
+            limit = raised;
+        }
+    }
+    usize::try_from(limit.rlim_cur).ok()
 }
 
 /// Unlike println!, does not panic when the reader (`head`, a closed pager) has gone.
@@ -155,7 +169,7 @@ async fn main() -> ExitCode {
     let mut opts = scan::Options {
         timeout: Duration::from_millis(args.timeout),
         concurrency: (args.concurrency as usize)
-            .min(file_limit().map_or(500, |n| n.saturating_sub(64))),
+            .min(open_file_limit().map_or(500, |n| n.saturating_sub(64))),
         keep_all: false,
         banners: true,
         scripts: scripts.leak(),

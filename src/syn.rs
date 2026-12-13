@@ -15,6 +15,8 @@ const RST: u8 = 0x04;
 const ACK: u8 = 0x10;
 /// Silence that ends the wait before the second attempt.
 const QUIET: Duration = Duration::from_millis(300);
+/// Most times a silent target is asked.
+const PASSES: u32 = 4;
 
 /// The Internet checksum (RFC 1071). Every part but the last must have even length.
 fn checksum(parts: &[&[u8]]) -> u16 {
@@ -50,7 +52,7 @@ fn syn_segment(src: Ipv4Addr, dst: Ipv4Addr, sport: u16, dport: u16, seq: u32) -
 
 /// (sender, sender's port, acknowledged number, state) of a reply to our source port.
 /// The packet comes from the network: every index is checked.
-fn parse_reply(packet: &[u8], sport: u16) -> Option<(Ipv4Addr, u16, u32, State)> {
+pub(crate) fn parse_reply(packet: &[u8], sport: u16) -> Option<(Ipv4Addr, u16, u32, State)> {
     let ip_len = usize::from(packet.first()? & 0x0f) * 4;
     if ip_len < 20 || *packet.get(9)? != 6 {
         return None;
@@ -84,20 +86,23 @@ fn seq_for(secret: &RandomState, target: SocketAddrV4) -> u32 {
     secret.hash_one(target) as u32
 }
 
-/// Keeps a packet's result if it really is a reply to one of our probes.
+/// Keeps a packet's result if it really is a reply to one of our probes. For a
+/// target not heard from before, says which pass's SYN it answers.
 fn record(
     answers: &mut HashMap<SocketAddrV4, State>,
     secret: &RandomState,
     sport: u16,
     packet: &[u8],
-) {
-    let Some((ip, port, ack, state)) = parse_reply(packet, sport) else {
-        return;
-    };
+) -> Option<u32> {
+    let (ip, port, ack, state) = parse_reply(packet, sport)?;
     let target = SocketAddrV4::new(ip, port);
-    if ack == seq_for(secret, target).wrapping_add(1) {
-        answers.entry(target).or_insert(state);
+    // Each pass sends the next number, so the reply tells which SYN it saw.
+    let pass = ack.wrapping_sub(seq_for(secret, target).wrapping_add(1));
+    if pass >= PASSES || answers.contains_key(&target) {
+        return None;
     }
+    answers.insert(target, state);
+    Some(pass)
 }
 
 /// The address our packets to `dst` will leave from. Sends nothing.
@@ -115,6 +120,8 @@ struct Probe {
     sport: u16,
     secret: RandomState,
     answers: HashMap<SocketAddrV4, State>,
+    /// Answers to a repeated SYN: what an earlier pass lost.
+    recovered: usize,
 }
 
 impl Probe {
@@ -123,12 +130,13 @@ impl Probe {
         let mut buf = [0u8; 128];
         // Non-blocking: stops with WouldBlock when the queue is empty.
         while let Ok(n) = (&self.socket).read(&mut buf) {
-            record(&mut self.answers, &self.secret, self.sport, &buf[..n]);
+            let pass = record(&mut self.answers, &self.secret, self.sport, &buf[..n]);
+            self.recovered += usize::from(pass.is_some_and(|p| p > 0));
         }
     }
 
-    fn send(&mut self, source: Ipv4Addr, target: SocketAddrV4) {
-        let seq = seq_for(&self.secret, target);
+    fn send(&mut self, source: Ipv4Addr, target: SocketAddrV4, pass: u32) {
+        let seq = seq_for(&self.secret, target).wrapping_add(pass);
         let segment = syn_segment(source, *target.ip(), self.sport, target.port(), seq);
         let to = SockAddr::from(SocketAddrV4::new(*target.ip(), 0));
         for _ in 0..100 {
@@ -146,7 +154,8 @@ impl Probe {
 }
 
 /// Sends a SYN to every target at `rate` packets per second, then asks the silent
-/// ones once more. Targets that never answer are missing from the result.
+/// ones once more. While that still finds lost answers, it asks again at half the
+/// rate, up to `PASSES` times. Targets that never answer are missing from the result.
 /// Replies are never acknowledged: the kernel resets the half open connection.
 pub fn run(
     targets: impl Iterator<Item = SocketAddrV4> + Clone,
@@ -167,9 +176,12 @@ pub fn run(
         sport,
         secret: RandomState::new(),
         answers: HashMap::new(),
+        recovered: 0,
     };
     let mut sources: HashMap<Ipv4Addr, Option<Ipv4Addr>> = HashMap::new();
-    for attempt in 0..2 {
+    let mut rate = rate.max(1);
+    for attempt in 0..PASSES {
+        let recovered = probe.recovered;
         let start = Instant::now();
         let mut sent = 0u64;
         for target in targets.clone() {
@@ -180,12 +192,12 @@ pub fn run(
                 .entry(*target.ip())
                 .or_insert_with(|| source_for(*target.ip()).ok());
             let Some(source) = source else { continue };
-            let due = Duration::from_secs_f64(sent as f64 / f64::from(rate.max(1)));
+            let due = Duration::from_secs_f64(sent as f64 / f64::from(rate));
             while start.elapsed() < due {
                 probe.drain();
                 sleep(Duration::from_millis(1));
             }
-            probe.send(source, target);
+            probe.send(source, target, attempt);
             probe.drain();
             sent += 1;
         }
@@ -204,6 +216,13 @@ pub fn run(
                 last = (probe.answers.len(), Instant::now());
             }
             sleep(Duration::from_millis(1));
+        }
+        if attempt > 0 {
+            // Nothing lost turned up: the silent ones are filtered, not dropped.
+            if probe.recovered == recovered {
+                break;
+            }
+            rate = (rate / 2).max(rate.min(100));
         }
     }
     Ok(probe.answers)
@@ -255,7 +274,7 @@ mod tests {
         let target = SocketAddrV4::new(B, 22);
         let good = seq_for(&secret, target).wrapping_add(1);
         let mut answers = HashMap::new();
-        for forged in [good.wrapping_add(1), good.wrapping_sub(1), !good] {
+        for forged in [good.wrapping_add(PASSES), good.wrapping_sub(1), !good] {
             record(
                 &mut answers,
                 &secret,
@@ -278,6 +297,11 @@ mod tests {
             &reply(0x12, 22, 40000, good, 5),
         );
         assert_eq!(answers.get(&target), Some(&State::Open));
+        // A reply to the third SYN says so, and the same target counts once.
+        answers.clear();
+        let third = reply(0x12, 22, 40000, good.wrapping_add(2), 5);
+        assert_eq!(record(&mut answers, &secret, 40000, &third), Some(2));
+        assert_eq!(record(&mut answers, &secret, 40000, &third), None);
     }
 
     #[test]

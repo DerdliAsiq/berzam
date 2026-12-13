@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Current state
 
-Versions 0.1 to 0.5 are implemented. New product work is planned in `PLAN.md` first and waits for the user to write START. `TODO.md` (in Turkish; local, never committed) is the checklist of open items. `PLAN.md` (in Turkish) holds the scope of each version. Published at https://github.com/DerdliAsiq/berzam, branch `main`.
+Versions 0.1 to 0.6 are implemented. New product work is planned in `PLAN.md` first and waits for the user to write START. `TODO.md` (in Turkish; local, never committed) is the checklist of open items. `PLAN.md` (in Turkish) holds the scope of each version. Published at https://github.com/DerdliAsiq/berzam, branch `main`.
 
 The user writes Turkish; reply in Turkish.
 
@@ -34,6 +34,8 @@ Texts are not in the code: `lang/{tr,az,en}.txt` hold `key=value` lines, where a
 `syn.rs` is the `--syn` engine (raw socket, IPv4): paced SYNs, a second pass for silent ports, replies checked against a per-run cookie. `scan::scan_syn` then connects to open ports for banners; without `CAP_NET_RAW` `main.rs` falls back to the connect scan. `lang/signatures.txt` (our own `port=text` hints) lets a banner override the port number's explanation (`lang::identify`).
 
 For more than one address `discovery.rs` first keeps those that answer on a few ports or have a complete ARP entry. On `tls::PORTS` the probe does a TLS handshake instead of waiting for a greeting (`scan::identify`, one `--timeout` in all); a quick failure means it is asked again in plain text, so SSH on 443 is still recognised. The verifier accepts everything because the certificate is only displayed. Discovery sets `banners: false`: it only needs to know who is there. Loopback cannot show a silent or missing host, so discovery is checked end to end by `bench/lab.py`.
+
+Waiting (`scan.rs`): each host has a `Clock` (RFC 6298) fed by answered connects, and pending connects shorten to it, never below `max(timeout/5, 300 ms)`. A port that stayed silent for less than a second had one SYN only and is asked once more, in the same loop. Greeting ports are listened to for `max(timeout/3, 500 ms)`; HTTP, TLS and scripts keep the full `--timeout`. `syn::run` adds passes at half the rate while repeated SYNs find new answers (the acknowledged number says which pass). `tests/timing.rs` makes a port drop SYNs with a full listen queue. `src/fuzz.rs` feeds noise to everything that parses network bytes.
 
 `script.rs` runs Rhai checks: the built-in ones in `scripts/*.rhai` (they give `lang/*.txt` keys, so a new message goes into all three) and the user's `--script` files (plain text, shown with the script's name). `scan::probe` runs them on their own connections alongside the banner read, so they add no waiting. The engine is `Engine::new_raw()` plus chosen packages: never add `LanguageCorePackage`, `CorePackage` or `StandardPackage` (they bring `sleep`, which nothing can interrupt) or the `unchecked` feature. Every helper that blocks must respect the run's deadline. `tests/scripts.rs` covers these limits. Page titles are not a script but part of the HTTP request in `scan::ask_http`.
 

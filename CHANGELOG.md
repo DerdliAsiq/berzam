@@ -2,6 +2,18 @@
 
 Versions are `MAJOR.MINOR.PATCH`. Before 1.0, MINOR adds features and PATCH only fixes bugs.
 
+## 0.6.0 - 2026-12-13
+
+- Faster: the wait for a port shrinks once the host has answered, ports that stayed silent are
+  asked again, and 2000 connections are open at once (was 500). On a weak device or network
+  lower it with `--concurrency`.
+- A server that says nothing is listened to for a third of `--timeout`, at least 500 ms. A very
+  late greeting is missed; a longer `--timeout` also waits longer.
+- The limit on open files is raised as far as the system allows.
+- `--syn` asks again at half the rate while asking again still finds lost answers.
+- Tests that feed noise to everything that reads from the network.
+- New direct dependency: `libc`.
+
 ## 0.5.0 - 2026-12-13
 
 - Checks run against open ports by default: does Redis ask for a password, does FTP allow an

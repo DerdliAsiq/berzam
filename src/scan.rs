@@ -1,8 +1,11 @@
 use crate::script::{self, Level, Note, Script};
 use crate::syn;
 use crate::tls;
+use std::collections::{HashMap, VecDeque};
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::pin::pin;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -50,6 +53,45 @@ pub struct Options {
     pub scripts: &'static [Script],
     /// Also ask web servers for their page title.
     pub titles: bool,
+}
+
+/// A port waited for less than this has had one SYN only: the kernel sends the
+/// next one after a second.
+const ONE_SYN: Duration = Duration::from_secs(1);
+
+/// How often a pending connection looks at the host's clock again.
+const TICK: Duration = Duration::from_millis(100);
+
+/// How fast one host answers: smoothed round trip and its variation, as in RFC 6298.
+#[derive(Default)]
+struct Clock(Mutex<Option<(Duration, Duration)>>);
+
+impl Clock {
+    fn sample(&self, rtt: Duration) {
+        let mut seen = self.0.lock().expect("clock poisoned");
+        *seen = Some(match *seen {
+            None => (rtt, rtt / 2),
+            Some((smooth, variation)) => (
+                (smooth * 7 + rtt) / 8,
+                (variation * 3 + smooth.abs_diff(rtt)) / 4,
+            ),
+        });
+    }
+
+    /// How long to wait for this host now: `longest` until it has answered once.
+    fn wait(&self, longest: Duration) -> Duration {
+        let Some((smooth, variation)) = *self.0.lock().expect("clock poisoned") else {
+            return longest;
+        };
+        let shortest = (longest / 5).max(Duration::from_millis(300));
+        (smooth + variation * 4).max(shortest).min(longest)
+    }
+}
+
+/// How long to listen for a server that speaks first. It does so at once or never,
+/// and a longer `--timeout` still buys a longer wait.
+fn greeting_wait(longest: Duration) -> Duration {
+    (longest / 3).max(Duration::from_millis(500)).min(longest)
 }
 
 /// Ports where the server waits for the client to speak first, in plain HTTP.
@@ -129,7 +171,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// The page is untrusted: the title is cleaned like a banner.
-fn html_title(page: &[u8]) -> Option<String> {
+pub(crate) fn html_title(page: &[u8]) -> Option<String> {
     let tag = &page[find(page, b"<title")?..];
     let inside = &tag[tag.iter().position(|&b| b == b'>')? + 1..];
     let text = String::from_utf8_lossy(&inside[..find(inside, b"</title")?]);
@@ -189,7 +231,7 @@ async fn read_banner(stream: &mut TcpStream, port: u16, title: bool, wait: Durat
         banner_from(&buf[..n])
     };
     Web {
-        banner: timeout(wait, exchange).await.ok().flatten(),
+        banner: timeout(greeting_wait(wait), exchange).await.ok().flatten(),
         title: None,
     }
 }
@@ -230,7 +272,28 @@ async fn identify(mut stream: TcpStream, finding: &mut Finding, opts: Options) {
     }
 }
 
-async fn probe(addr: SocketAddr, opts: Options) -> Finding {
+/// Connects, giving up when the wait for this host is over. The wait shrinks while
+/// this connection is pending, as other ports of the host answer.
+async fn connect(
+    addr: SocketAddr,
+    clock: &Clock,
+    longest: Duration,
+) -> Option<std::io::Result<TcpStream>> {
+    let start = Instant::now();
+    let mut pending = pin!(TcpStream::connect(addr));
+    loop {
+        let left = clock.wait(longest).saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return None;
+        }
+        if let Ok(result) = timeout(left.min(TICK), &mut pending).await {
+            return Some(result);
+        }
+    }
+}
+
+/// One port. The second value says it stayed silent after a single SYN.
+async fn probe(addr: SocketAddr, opts: Options, clock: Arc<Clock>) -> (Finding, bool) {
     let mut finding = Finding {
         ip: addr.ip(),
         port: addr.port(),
@@ -239,10 +302,19 @@ async fn probe(addr: SocketAddr, opts: Options) -> Finding {
         cert: None,
         notes: Vec::new(),
     };
-    // shortcut: one attempt per silent port, add --retries if slow networks lose ports.
+    let mut hurried = false;
     for _ in 0..50 {
-        match timeout(opts.timeout, TcpStream::connect(addr)).await {
-            Ok(Ok(stream)) => {
+        let start = Instant::now();
+        let answer = connect(addr, &clock, opts.timeout).await;
+        let took = start.elapsed();
+        // An answer after a repeated SYN says nothing about the round trip.
+        let timed = matches!(&answer, Some(Ok(_)))
+            || matches!(&answer, Some(Err(e)) if e.kind() == ErrorKind::ConnectionRefused);
+        if timed && took < ONE_SYN {
+            clock.sample(took);
+        }
+        match answer {
+            Some(Ok(stream)) => {
                 // Connecting to a free local port can reach our own socket: not a service.
                 if stream.local_addr().ok() == Some(addr) {
                     finding.state = State::Closed;
@@ -256,28 +328,33 @@ async fn probe(addr: SocketAddr, opts: Options) -> Finding {
                     }
                 }
             }
-            Ok(Err(e)) if e.kind() == ErrorKind::ConnectionRefused => finding.state = State::Closed,
+            Some(Err(e)) if e.kind() == ErrorKind::ConnectionRefused => {
+                finding.state = State::Closed
+            }
             // Out of file handles or local ports: our problem, not the target's. Try again.
-            Ok(Err(e)) if matches!(e.raw_os_error(), Some(23 | 24 | 99)) => {
+            Some(Err(e)) if matches!(e.raw_os_error(), Some(23 | 24 | 99)) => {
                 sleep(Duration::from_millis(100)).await;
                 continue;
             }
-            _ => {}
+            Some(Err(_)) => {}
+            None => hurried = took < ONE_SYN,
         }
         break;
     }
-    finding
+    (finding, hurried)
+}
+
+/// How long a connect scan takes if nothing ever answers.
+pub fn worst_case(probes: usize, opts: &Options) -> Duration {
+    let rounds = probes.div_ceil(opts.concurrency.max(1));
+    let asked = if opts.timeout < ONE_SYN { 2 } else { 1 };
+    opts.timeout
+        .saturating_mul(u32::try_from(rounds).unwrap_or(u32::MAX))
+        .saturating_mul(asked)
 }
 
 /// SYN scan to find the open ports, then an ordinary connection to each open one
 /// to read its banner. Fails if raw sockets are not permitted.
-/// How long a connect scan takes if nothing ever answers.
-pub fn worst_case(probes: usize, opts: &Options) -> Duration {
-    let rounds = probes.div_ceil(opts.concurrency.max(1));
-    opts.timeout
-        .saturating_mul(u32::try_from(rounds).unwrap_or(u32::MAX))
-}
-
 pub async fn scan_syn(
     ips: &[Ipv4Addr],
     ports: &[u16],
@@ -313,7 +390,7 @@ pub async fn scan_syn(
         }
         let opts = *opts;
         banners.spawn(async move {
-            let seen = probe(SocketAddr::V4(target), opts).await;
+            let (seen, _) = probe(SocketAddr::V4(target), opts, Arc::default()).await;
             Finding {
                 banner: seen.banner,
                 cert: seen.cert,
@@ -332,20 +409,35 @@ pub async fn scan_syn(
 pub async fn scan(ips: &[IpAddr], ports: &[u16], opts: &Options) -> Scan {
     let mut result = Scan::default();
     let mut tasks = JoinSet::new();
+    let clocks: HashMap<IpAddr, Arc<Clock>> = ips.iter().map(|&ip| (ip, Arc::default())).collect();
     // Ports outside, hosts inside, so that one host is not hit with every port at once.
     let mut targets = ports
         .iter()
         .flat_map(|&port| ips.iter().map(move |&ip| SocketAddr::new(ip, port)));
+    // Silent ports that had a single SYN: asked once more when the others are sent.
+    let mut again = VecDeque::new();
     let opts = *opts;
     loop {
         while tasks.len() < opts.concurrency.max(1) {
-            let Some(addr) = targets.next() else { break };
-            tasks.spawn(probe(addr, opts));
+            let (addr, first) = match targets.next() {
+                Some(addr) => (addr, true),
+                None => match again.pop_front() {
+                    Some(addr) => (addr, false),
+                    None => break,
+                },
+            };
+            let asked = probe(addr, opts, clocks[&addr.ip()].clone());
+            tasks.spawn(async move { (asked.await, first) });
         }
         let Some(done) = tasks.join_next().await else {
             break;
         };
-        result.add(done.expect("probe task panicked"), opts.keep_all);
+        let ((finding, hurried), first) = done.expect("probe task panicked");
+        if hurried && first {
+            again.push_back(SocketAddr::new(finding.ip, finding.port));
+        } else {
+            result.add(finding, opts.keep_all);
+        }
     }
     result.found.sort_by_key(|f| (f.ip, f.port));
     result

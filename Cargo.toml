@@ -1,6 +1,6 @@
 [package]
 name = "berzam"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "Port scanner that explains results in your language (tr, az, en)"
 license = "GPL-3.0-or-later"
@@ -9,6 +9,7 @@ license = "GPL-3.0-or-later"
 clap = { version = "4", features = ["derive"] }
 serde_json = "1"
 socket2 = { version = "0.6", features = ["all"] }
+libc = "0.2"
 # Kept at the versions Debian ships. Default features would pull in aws-lc-rs (C, cmake).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }

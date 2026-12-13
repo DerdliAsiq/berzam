@@ -52,11 +52,18 @@ For more than one address, Berzam first tries a few common ports. An address tha
 nor appears in the local ARP table is skipped, and the number skipped is printed. Outside the local
 network this can miss a device behind a strict firewall: use `--all-hosts`.
 
-## Limits of version 0.5
+## Waiting and speed
+
+`--timeout` (1500 ms) is the longest wait for a port. Once a host has answered, its silent ports
+are waited for less, at least a fifth of `--timeout` and never under 300 ms, and then asked a
+second time. `--concurrency` (2000) is the number of connections open at once: lower it for a
+weak router or a slow link, and raise `--timeout` for a lossy one.
+
+## Limits of version 0.6
 
 - No UDP or operating system detection. SYN scan is IPv4 only.
 - After a SYN scan, open ports get one full connection to read the banner.
-- A silent port is tried once (twice with `--syn`). On a lossy network raise `--timeout`.
+- On a very lossy network or a VPN a port can still be missed: raise `--timeout`.
 - TLS older than 1.2 and STARTTLS (ports 25, 587, 143) are not read.
 - `--help` and option errors are in English.
 - The port explanations have not yet been reviewed by native speakers.

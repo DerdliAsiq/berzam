@@ -1,4 +1,6 @@
 pub mod discovery;
+#[cfg(test)]
+mod fuzz;
 pub mod lang;
 pub mod output;
 pub mod parse;

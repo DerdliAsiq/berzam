@@ -95,7 +95,7 @@ fn common_name(name: &X509Name) -> Option<String> {
 }
 
 /// The bytes come from the scanned host: every text is cleaned like a banner.
-fn parse(der: &[u8], version: String) -> Option<Cert> {
+pub(crate) fn parse(der: &[u8], version: String) -> Option<Cert> {
     let (_, x509) = X509Certificate::from_der(der).ok()?;
     let alternative = || {
         let names = x509.subject_alternative_name().ok().flatten()?;
